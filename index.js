@@ -58,6 +58,23 @@ function save() {
 load();
 
 function newKey() { return crypto.randomBytes(24).toString('hex'); }
+function keySig(chatId) {
+  return crypto.createHmac('sha256', TOKEN).update('helper-chat:' + chatId).digest('hex').slice(0, 24);
+}
+function makeApiKey(chatId) {
+  return `${chatId}.${keySig(chatId)}`;
+}
+function parseApiKey(key) {
+  const raw = String(key || '');
+  const i = raw.indexOf('.');
+  if (i <= 0) return null;
+  const id = raw.slice(0, i);
+  const sig = raw.slice(i + 1);
+  if (!/^-?\d+$/.test(id)) return null;
+  const expected = keySig(id);
+  if (sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
+  return Number(id);
+}
 function tag(user) {
   return user && user.username ? '@' + user.username : 'id ' + (user && user.id);
 }
@@ -82,13 +99,15 @@ function restartLine() {
 }
 function statusText() {
   const timers = db.timers.filter((t) => !t.notified).length;
+  const chats = new Set(Object.values(db.keys).map((k) => k.chatId));
+  if (db.ownerChatId) chats.add(db.ownerChatId);
   return [
     '✨ <b>Helper by Teiker</b>',
     '🟢 Бот работает 24/7',
     '',
     `⏰ Рестарт сервера: <b>07:00 МСК</b> (${restartLine()})`,
     `⏱ Активных таймеров: <b>${timers}</b>`,
-    `📱 Подключено чатов: <b>${Object.keys(db.keys).length}</b>`,
+    `📱 Подключено чатов: <b>${chats.size}</b>`,
   ].join('\n');
 }
 function helpText() {
@@ -314,8 +333,7 @@ async function handleUpdate(update) {
   if (start) {
     const code = start[1];
     if (code && /^[a-f0-9-]{8,80}$/i.test(code)) {
-      const old = db.links[code];
-      const apiKey = old && old.apiKey ? old.apiKey : newKey();
+      const apiKey = makeApiKey(chatId);
       const row = { chatId, username: msg.from && msg.from.username ? msg.from.username : '', apiKey, linkedAt: Date.now() };
       db.links[code] = row;
       db.keys[apiKey] = { chatId, username: row.username, linkedAt: row.linkedAt };
@@ -405,7 +423,14 @@ function readBody(req) {
 }
 function auth(req) {
   const key = String(req.headers['x-api-key'] || '');
-  return key && db.keys[key] ? db.keys[key] : null;
+  if (!key) return null;
+  if (db.keys[key]) return db.keys[key];
+  const chatId = parseApiKey(key);
+  if (chatId === null) return null;
+  const row = { chatId, username: '', linkedAt: Date.now() };
+  db.keys[key] = row;
+  save();
+  return row;
 }
 
 const server = http.createServer(async (req, res) => {
