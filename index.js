@@ -345,6 +345,10 @@ async function handleUpdate(update) {
       await handleCommand(msg);
       return;
     }
+    await tg('sendMessage', {
+      chat_id: chatId,
+      text: 'ℹ️ Ты владелец бота. Сообщения пользователей и заявки из кнопки «Обратная связь» в приложении приходят сюда автоматически. Ответить пользователю можно реплаем.',
+    });
     return;
   }
 
@@ -417,6 +421,19 @@ const server = http.createServer(async (req, res) => {
       const row = db.links[code];
       if (!row) { json(res, 200, { ok: true, linked: false }); return; }
       json(res, 200, { ok: true, linked: true, apiKey: row.apiKey, chatId: row.chatId, username: row.username || '' });
+      return;
+    }
+    if (url.pathname === '/api/feedback' && req.method === 'POST') {
+      const body = await readBody(req);
+      const text = String(body.text || '').trim().slice(0, 2000);
+      const contact = String(body.contact || '').trim().slice(0, 120);
+      if (!text) { json(res, 400, { ok: false, error: 'empty message' }); return; }
+      if (!db.ownerChatId) { json(res, 400, { ok: false, error: 'owner not connected' }); return; }
+      const r = await tg('sendMessage', {
+        chat_id: db.ownerChatId,
+        text: `📩 Обратная связь из Helper by Teiker\n\n${text}${contact ? '\n\nКонтакт: ' + contact : ''}`,
+      });
+      json(res, r && r.ok ? 200 : 502, { ok: !!(r && r.ok) });
       return;
     }
     const user = auth(req);
