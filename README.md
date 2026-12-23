@@ -36,3 +36,5 @@
 - `GET/POST /api/timers`, `DELETE /api/timers/:id` (заголовок `X-Api-Key`) — таймеры.
 
 Токен нигде не хранится в приложении и не должен попадать в переписку.
+
+<!-- Redeploy trigger: domain bothost.tech -->
