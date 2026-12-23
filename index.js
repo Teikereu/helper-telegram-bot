@@ -204,7 +204,7 @@ async function checkTimers() {
       changed = true;
       await tg('sendMessage', {
         chat_id: t.chatId,
-        text: `⏰ Наказание закончилось: ${t.title}`,
+        text: `⏰ Таймер завершён: ${t.title}`,
       });
     }
   }
