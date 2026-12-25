@@ -81,78 +81,308 @@ function tag(user) {
 function esc(s) {
   return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
-const BTN_MAIN = {
-  inline_keyboard: [
-    [{ text: '📊 Статус', callback_data: 'status' }, { text: '⏰ До рестарта', callback_data: 'restart' }],
-    [{ text: '⏱ Таймеры', callback_data: 'timers' }, { text: 'ℹ️ Помощь', callback_data: 'help' }],
-  ],
-};
-const LOGO_URL = 'https://raw.githubusercontent.com/Teikereu/helper-telegram-bot/main/logo.png';
+function clip(s, max) {
+  const v = String(s == null ? '' : s).trim();
+  return v.length > max ? v.slice(0, Math.max(1, max - 1)).trimEnd() + '…' : v;
+}
+function clipPlain(s, max) {
+  return clip(String(s == null ? '' : s).replace(/\s+/g, ' '), max);
+}
 
-function nextRestartMinutes() {
-  const { minutes } = moscowNow();
-  return minutes < 7 * 60 ? 7 * 60 - minutes : 24 * 60 - minutes + 7 * 60;
+const LOGO_URL = 'https://raw.githubusercontent.com/Teikereu/helper-telegram-bot/main/logo.png';
+const MSK_OFFSET = 3 * 3600 * 1000;
+const MONTHS = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
+
+function pad2(n) { return String(n).padStart(2, '0'); }
+function mskParts(ts) {
+  const d = new Date(Number(ts) + MSK_OFFSET);
+  return { y: d.getUTCFullYear(), mo: d.getUTCMonth() + 1, day: d.getUTCDate(), h: d.getUTCHours(), mi: d.getUTCMinutes() };
 }
-function restartLine() {
-  const m = nextRestartMinutes();
-  return `через ${Math.floor(m / 60)} ч ${m % 60} мин`;
+function fmtShort(ts) {
+  const p = mskParts(ts);
+  return `${pad2(p.day)}.${pad2(p.mo)} · ${pad2(p.h)}:${pad2(p.mi)} МСК`;
 }
-function statusText() {
-  const timers = db.timers.filter((t) => !t.notified).length;
-  const chats = new Set(Object.values(db.keys).map((k) => k.chatId));
-  if (db.ownerChatId) chats.add(db.ownerChatId);
-  return [
-    '✨ <b>Helper by Teiker</b>',
-    '🟢 Бот работает 24/7',
+function fmtDate(ts, withYear) {
+  const p = mskParts(ts);
+  return `${p.day} ${MONTHS[p.mo - 1]}${withYear ? ' ' + p.y : ''}`;
+}
+function nextRestartAt(now = Date.now()) {
+  const p = mskParts(now);
+  let target = Date.UTC(p.y, p.mo - 1, p.day, 7, 0, 0) - MSK_OFFSET;
+  if (target <= now) target += 24 * 3600 * 1000;
+  return target;
+}
+function fmtDuration(ms) {
+  const total = Math.max(0, Math.ceil(Number(ms) / 60000));
+  if (total <= 0) return 'меньше минуты';
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  if (h && m) return `${h} ч ${m} мин`;
+  if (h) return `${h} ч`;
+  return `${m} мин`;
+}
+function restartInText() { return fmtDuration(nextRestartAt() - Date.now()); }
+function bar(ratio, width = 10) {
+  const r = Math.min(1, Math.max(0, Number(ratio) || 0));
+  const filled = Math.round(r * width);
+  return '█'.repeat(filled) + '░'.repeat(width - filled);
+}
+function activeTimers(chatId) {
+  return db.timers.filter((t) => t.chatId === chatId && !t.notified).sort((a, b) => a.endAt - b.endAt);
+}
+function isLinked(chatId) {
+  if (db.keys[makeApiKey(chatId)]) return true;
+  return Object.values(db.keys).some((k) => k.chatId === chatId);
+}
+function connectedChats() {
+  const ids = new Set();
+  if (db.ownerChatId) ids.add(db.ownerChatId);
+  for (const k of Object.values(db.keys)) if (k.chatId) ids.add(k.chatId);
+  return ids.size;
+}
+function timerKey(id) {
+  const s = String(id || '');
+  if (/^[A-Za-z0-9_.:-]{1,48}$/.test(s)) return s;
+  return crypto.createHash('sha1').update(s).digest('hex').slice(0, 16);
+}
+function timerProgress(t, now) {
+  const start = Number(t.createdAt);
+  const end = Number(t.endAt);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null;
+  const ratio = Math.min(1, Math.max(0, (now - start) / (end - start)));
+  return { ratio, pct: Math.round(ratio * 100) };
+}
+
+function navKeyboard(refreshCallback) {
+  return {
+    inline_keyboard: [[
+      { text: '🔄 Обновить', callback_data: refreshCallback },
+      { text: '🏠 Меню', callback_data: 'menu' },
+    ]],
+  };
+}
+function menuKeyboard() {
+  return { inline_keyboard: [[{ text: '🏠 Меню', callback_data: 'menu' }]] };
+}
+function mainMenu(chatId) {
+  const count = chatId ? activeTimers(chatId).length : 0;
+  return {
+    inline_keyboard: [
+      [{ text: '📊 Статус', callback_data: 'status' }, { text: '⏰ До рестарта', callback_data: 'restart' }],
+      [{ text: count ? `⏳ Таймеры · ${count}` : '⏳ Таймеры', callback_data: 'timers' }, { text: '📚 Правила', callback_data: 'rules' }],
+      [{ text: '✉️ Обратная связь', callback_data: 'feedback' }, { text: 'ℹ️ Помощь', callback_data: 'help' }],
+    ],
+  };
+}
+function timersKeyboard(chatId) {
+  const rows = activeTimers(chatId).slice(0, 8).map((t) => ([{
+    text: '❌ ' + clipPlain(t.title || 'Таймер', 28),
+    callback_data: 'tc:' + timerKey(t.id),
+  }]));
+  rows.push([{ text: '🔄 Обновить', callback_data: 'timers' }, { text: '🏠 Меню', callback_data: 'menu' }]);
+  return { inline_keyboard: rows };
+}
+function rulesKeyboard() {
+  return {
+    inline_keyboard: [[
+      { text: '📚 Правила', callback_data: 'rules' },
+      { text: '🏠 Меню', callback_data: 'menu' },
+    ]],
+  };
+}
+function helpKeyboard() {
+  return {
+    inline_keyboard: [
+      [{ text: '✉️ Обратная связь', callback_data: 'feedback' }, { text: '📚 Правила', callback_data: 'rules' }],
+      [{ text: '🏠 Меню', callback_data: 'menu' }],
+    ],
+  };
+}
+
+function menuText(chatId) {
+  const owner = chatId === db.ownerChatId;
+  const linked = isLinked(chatId);
+  const count = activeTimers(chatId).length;
+  const lines = [
+    '💜 <b>HELPER BY TEIKER</b>',
+    '<i>Твой помощник на сервере «Россия Онлайн»</i>',
     '',
-    `⏰ Рестарт сервера: <b>07:00 МСК</b> (${restartLine()})`,
-    `⏱ Активных таймеров: <b>${timers}</b>`,
-    `📱 Подключено чатов: <b>${chats.size}</b>`,
+    '<blockquote>Слежу за сервером 24/7 и присылаю важное прямо в Telegram.</blockquote>',
+    '',
+  ];
+  if (owner) lines.push('👑 <b>Ты — владелец бота</b>');
+  lines.push(
+    linked ? '✅ <b>Приложение подключено</b>' : '🔗 <b>Приложение не подключено</b>',
+    `🟢 Онлайн · до рестарта <b>${esc(restartInText())}</b>`,
+    `⏳ Твоих активных таймеров: <b>${count}</b>`,
+    '',
+    '<b>Что я умею</b>',
+    '⏰ Предупреждаю о рестарте в <b>07:00 МСК</b>',
+    '⏳ Напоминаю о завершении наказаний и колеса',
+    '📚 Помогаю найти пункт правил',
+    '✉️ Передаю сообщения владельцу',
+  );
+  if (!linked) lines.push('', '<i>Подключение: Helper by Teiker → Настройки → Telegram</i>');
+  return lines.join('\n');
+}
+function linkedText() {
+  return [
+    '✅ <b>Telegram подключён</b>',
+    '<blockquote>Helper by Teiker теперь на связи — уведомления будут приходить сюда.</blockquote>',
+    '',
+    '<b>Что будет приходить</b>',
+    '⏰ Рестарты сервера · 06:50 и 07:00 МСК',
+    '⏳ Завершение таймеров наказаний и колеса',
+    '✉️ Ответы на обращения',
+    '',
+    '<i>Управление — кнопками ниже.</i>',
+  ].join('\n');
+}
+function statusText(chatId) {
+  const now = Date.now();
+  return [
+    '📊 <b>Статус · Helper by Teiker</b>',
+    '<blockquote>Сервис работает в штатном режиме.</blockquote>',
+    '',
+    '🟢 <b>Бот онлайн</b>',
+    `🕒 Сейчас: <b>${esc(fmtShort(now))}</b>`,
+    '',
+    '<b>Рестарт сервера</b>',
+    '🕖 Ежедневно в <b>07:00 МСК</b>',
+    `⏳ До следующего: <b>${esc(restartInText())}</b>`,
+    '',
+    '<b>Активность</b>',
+    `⏳ Твоих таймеров: <b>${activeTimers(chatId).length}</b>`,
+    `📱 Подключено чатов: <b>${connectedChats()}</b>`,
+  ].join('\n');
+}
+function restartText() {
+  const now = Date.now();
+  const target = nextRestartAt(now);
+  const prev = target - 24 * 3600 * 1000;
+  const ratio = Math.min(1, Math.max(0, (now - prev) / (target - prev)));
+  const withYear = mskParts(target).y !== mskParts(now).y;
+  return [
+    '⏰ <b>До рестарта сервера</b>',
+    '<blockquote>Плановый рестарт — каждый день в <b>07:00 МСК</b>.</blockquote>',
+    '',
+    '🗓 <b>Ближайший рестарт</b>',
+    `${esc(fmtDate(target, withYear))}, <b>07:00 МСК</b>`,
+    `⏳ Через <b>${esc(fmtDuration(target - now))}</b>`,
+    '',
+    `<code>${bar(ratio, 14)}</code>  <b>${Math.round(ratio * 100)}%</b>`,
+    '',
+    '<i>Напоминания придут в 06:50 и 07:00 МСК.</i>',
   ].join('\n');
 }
 function helpText() {
   return [
-    '💜 <b>Помощь</b>',
+    'ℹ️ <b>Помощь · Helper by Teiker</b>',
+    '<blockquote>Всё, что нужно знать о боте.</blockquote>',
     '',
-    '<b>Команды:</b>',
-    '/status — статус и время до рестарта',
-    '/timers — активные таймеры',
-    '/cancel ID — отменить таймер',
-    '/rules 1.1 — пункт правил',
-    '/id — твой chat id',
+    '<b>Команды</b>',
+    '<code>/start</code> — главное меню',
+    '<code>/status</code> — статус и время до рестарта',
+    '<code>/timers</code> — активные таймеры',
+    '<code>/cancel ID</code> — отменить таймер',
+    '<code>/rules 1.1</code> — найти пункт правил',
+    '<code>/id</code> — твой chat ID',
     '',
-    '💬 Любое сообщение — обратная связь владельцу. Ответ придёт сюда реплаем.',
+    '<b>Обратная связь</b>',
+    '✉️ Просто напиши сообщение сюда — оно уйдёт владельцу. Ответ придёт реплаем.',
+    '',
+    '<b>Подключение приложения</b>',
+    'Открой Helper by Teiker → Настройки → Telegram → «Подключить Telegram».',
+  ].join('\n');
+}
+function feedbackText(chatId) {
+  if (chatId === db.ownerChatId) {
+    return [
+      '✉️ <b>Обратная связь</b>',
+      '<blockquote>Ты владелец бота. Сообщения пользователей приходят сюда — ответь на них реплаем, и ответ уйдёт автору.</blockquote>',
+    ].join('\n');
+  }
+  return [
+    '✉️ <b>Обратная связь</b>',
+    '<blockquote>Напиши сообщение прямо в этот чат — я передам его владельцу. Ответ придёт сюда реплаем.</blockquote>',
+    '',
+    '<b>Что можно написать</b>',
+    '• идею или пожелание',
+    '• баг в приложении или боте',
+    '• вопрос по работе Helper by Teiker',
+  ].join('\n');
+}
+function rulesHintText() {
+  return [
+    '📚 <b>Правила сервера</b>',
+    '<blockquote>Введи номер пункта — пришлю полный текст и наказание.</blockquote>',
+    '',
+    '<b>Как искать</b>',
+    '• по номеру: <code>/rules 1.1</code>',
+    '• по названию: <code>/rules оскорбление</code>',
   ].join('\n');
 }
 function timersText(chatId) {
-  const my = db.timers.filter((t) => t.chatId === chatId && !t.notified);
-  if (!my.length) return '⏱ <b>Активных таймеров нет.</b>\nЗапусти таймер наказания в приложении Helper by Teiker.';
-  const lines = my.map((t) => `• <b>${esc(t.title)}</b>\n  до ${new Date(t.endAt).toLocaleString('ru-RU', { timeZone: 'Europe/Moscow' })} · <code>${esc(t.id)}</code>`);
-  return '⏱ <b>Активные таймеры</b>\n\n' + lines.join('\n\n');
-}
-async function sendWelcome(chatId, isOwner, linked) {
-  const lines = [];
-  if (isOwner) lines.push('👑 <b>Ты — владелец бота Helper by Teiker.</b>', '');
-  lines.push(
-    '✨ <b>Helper by Teiker</b>',
-    'Я на связи 24/7 и слежу за сервером.',
-    '',
-    '🟣 <b>Что я умею</b>',
-    '⏰ Напомню о плановом рестарте в <b>07:00 МСК</b>',
-    '⏳ Пришлю уведомление, когда закончится наказание',
-    '💬 Передам обращение владельцу и верну ответ',
-    '',
-    linked
-      ? '✅ Telegram уже подключён к приложению.'
-      : '🔗 Чтобы включить уведомления, нажми <b>«Включить уведомления в Telegram»</b> в приложении Helper by Teiker.',
-    '',
-    'Команды: /status · /help'
-  );
-  const caption = lines.join('\n');
-  const photo = await tg('sendPhoto', { chat_id: chatId, photo: LOGO_URL, caption, parse_mode: 'HTML', reply_markup: BTN_MAIN });
-  if (!photo || !photo.ok) {
-    await tg('sendMessage', { chat_id: chatId, text: caption, parse_mode: 'HTML', reply_markup: BTN_MAIN });
+  const my = activeTimers(chatId);
+  if (!my.length) {
+    return [
+      '⏳ <b>Активные таймеры</b>',
+      '<blockquote>Сейчас таймеров нет — можно не переживать.</blockquote>',
+      '',
+      'Запусти таймер наказания или колесо удачи в <b>Helper by Teiker</b> — я напомню, когда время выйдет.',
+    ].join('\n');
   }
+  const now = Date.now();
+  const shown = my.slice(0, 8);
+  const blocks = shown.map((t, i) => {
+    const pr = timerProgress(t, now);
+    const lines = [
+      `<b>${i + 1}. ${esc(clip(t.title || 'Таймер', 120))}</b>`,
+      `🕒 До <b>${esc(fmtShort(t.endAt))}</b> · осталось <b>${esc(fmtDuration(t.endAt - now))}</b>`,
+    ];
+    if (pr) lines.push(`<code>${bar(pr.ratio, 10)}</code>  <b>${pr.pct}%</b>`);
+    lines.push(`<i>ID:</i> <code>${esc(clip(String(t.id || ''), 48))}</code>`);
+    return lines.join('\n');
+  });
+  const parts = [
+    '⏳ <b>Активные таймеры</b>',
+    `<blockquote>Уведомлю, когда время выйдет · всего: <b>${my.length}</b></blockquote>`,
+    '',
+    blocks.join('\n\n'),
+  ];
+  if (my.length > shown.length) {
+    parts.push('', `<i>Показаны первые ${shown.length} из ${my.length}. Остальные можно отменить через <code>/cancel ID</code>.</i>`);
+  }
+  parts.push('', '<i>Отменить таймер можно кнопкой ниже или командой <code>/cancel ID</code>.</i>');
+  return parts.join('\n');
+}
+
+async function sendPhotoCard(chatId, caption, keyboard) {
+  const photo = await tg('sendPhoto', {
+    chat_id: chatId,
+    photo: LOGO_URL,
+    caption,
+    parse_mode: 'HTML',
+    reply_markup: keyboard,
+  });
+  if (!photo || !photo.ok) {
+    return tg('sendMessage', { chat_id: chatId, text: caption, parse_mode: 'HTML', reply_markup: keyboard });
+  }
+  return photo;
+}
+async function sendHtml(chatId, html, keyboard) {
+  return tg('sendMessage', {
+    chat_id: chatId,
+    text: html,
+    parse_mode: 'HTML',
+    ...(keyboard ? { reply_markup: keyboard } : {}),
+  });
+}
+async function sendWelcome(chatId) {
+  return sendPhotoCard(chatId, menuText(chatId), mainMenu(chatId));
+}
+async function sendLinked(chatId) {
+  return sendPhotoCard(chatId, linkedText(), mainMenu(chatId));
 }
 
 async function tg(method, payload) {
@@ -178,14 +408,19 @@ function allTargets() {
   return [...ids];
 }
 
-async function broadcast(text) {
+async function broadcast(html, keyboard) {
   for (const chatId of allTargets()) {
-    await tg('sendMessage', { chat_id: chatId, text });
+    await tg('sendMessage', {
+      chat_id: chatId,
+      text: html,
+      parse_mode: 'HTML',
+      ...(keyboard ? { reply_markup: keyboard } : {}),
+    });
   }
 }
 
 function moscowNow() {
-  const d = new Date(Date.now() + 3 * 3600 * 1000);
+  const d = new Date(Date.now() + MSK_OFFSET);
   return {
     date: d.toISOString().slice(0, 10),
     minutes: d.getUTCHours() * 60 + d.getUTCMinutes(),
@@ -200,12 +435,28 @@ async function checkRestart() {
   if (minutes >= ten && minutes < ten + 5 && !db.restart[date + ':10']) {
     db.restart[date + ':10'] = true;
     changed = true;
-    await broadcast('⏰ Через 10 минут плановый рестарт сервера (07:00 МСК).');
+    await broadcast([
+      '⏰ <b>Рестарт через 10 минут</b>',
+      '<blockquote>Плановый рестарт сервера начнётся в <b>07:00 МСК</b>. Успей завершить игровые дела.</blockquote>',
+    ].join('\n'), {
+      inline_keyboard: [[
+        { text: '⏰ До рестарта', callback_data: 'restart' },
+        { text: '🏠 Меню', callback_data: 'menu' },
+      ]],
+    });
   }
   if (minutes >= now && minutes < now + 5 && !db.restart[date + ':now']) {
     db.restart[date + ':now'] = true;
     changed = true;
-    await broadcast('🔄 Плановый рестарт сервера — 07:00 МСК.');
+    await broadcast([
+      '🔄 <b>Плановый рестарт сервера</b>',
+      '<blockquote>Сервер уходит на рестарт — <b>07:00 МСК</b>. Скоро вернёмся.</blockquote>',
+    ].join('\n'), {
+      inline_keyboard: [[
+        { text: '📊 Статус', callback_data: 'status' },
+        { text: '🏠 Меню', callback_data: 'menu' },
+      ]],
+    });
   }
   if (changed) {
     const keep = Object.keys(db.restart).filter((k) => k.startsWith(date));
@@ -221,9 +472,17 @@ async function checkTimers() {
     if (!t.notified && t.endAt <= now) {
       t.notified = true;
       changed = true;
+      const title = esc(clip(t.title || 'Таймер', 150));
       await tg('sendMessage', {
         chat_id: t.chatId,
-        text: `⏰ Таймер завершён: ${t.title}`,
+        parse_mode: 'HTML',
+        text: `⏳ <b>Таймер завершён</b>\n<blockquote><b>${title}</b>\nВремя вышло.</blockquote>`,
+        reply_markup: {
+          inline_keyboard: [[
+            { text: '⏳ Мои таймеры', callback_data: 'timers' },
+            { text: '🏠 Меню', callback_data: 'menu' },
+          ]],
+        },
       });
     }
   }
@@ -260,15 +519,32 @@ function findRules(query) {
 }
 
 async function sendRule(chatId, query) {
-  const items = findRules(query);
+  const q = String(query || '').trim();
+  if (!q) {
+    await sendHtml(chatId, rulesHintText(), rulesKeyboard());
+    return;
+  }
+  const items = findRules(q);
   if (!items.length) {
-    await tg('sendMessage', { chat_id: chatId, text: 'Пункт не найден. Например: /rules 1.1' });
+    await sendHtml(chatId, [
+      '🔍 <b>Пункт не найден</b>',
+      `<blockquote>По запросу «<b>${esc(clip(q, 80))}</b>» ничего не нашлось.</blockquote>`,
+      '',
+      '<b>Как искать</b>',
+      '• по номеру: <code>/rules 1.1</code>',
+      '• по названию: <code>/rules оскорбление</code>',
+    ].join('\n'), rulesKeyboard());
     return;
   }
   for (const it of items) {
-    const parts = [`${it.doc} — п. ${it.num}`, it.name || '', it.text || ''];
-    if (it.penalty) parts.push('Наказание: ' + it.penalty);
-    await tg('sendMessage', { chat_id: chatId, text: parts.filter(Boolean).join('\n') });
+    const lines = [
+      `📚 <b>${esc(clip(it.doc || 'Правила', 100))}</b>`,
+      `🔹 <b>Пункт ${esc(clip(String(it.num || ''), 30))}</b>${it.name ? '\n<i>' + esc(clip(it.name, 160)) + '</i>' : ''}`,
+      '',
+      `<blockquote>${esc(clip(it.text || '', 2800))}</blockquote>`,
+    ];
+    if (it.penalty) lines.push('', `⚠️ <b>Наказание:</b> ${esc(clip(String(it.penalty), 700))}`);
+    await sendHtml(chatId, lines.join('\n'), rulesKeyboard());
   }
 }
 
@@ -277,42 +553,121 @@ async function handleCommand(msg) {
   const text = String(msg.text || '').trim();
   const cmd = text.split(/\s+/)[0].toLowerCase();
   if (cmd === '/id') {
-    await tg('sendMessage', { chat_id: chatId, parse_mode: 'HTML', text: `🆔 Твой chat id: <code>${chatId}</code>` });
+    await sendHtml(chatId, `🆔 <b>Твой chat ID</b>\n<blockquote>Нажми на число, чтобы скопировать:\n<code>${chatId}</code></blockquote>`, menuKeyboard());
   } else if (cmd === '/help') {
-    await tg('sendMessage', { chat_id: chatId, parse_mode: 'HTML', text: helpText(), reply_markup: BTN_MAIN });
+    await sendHtml(chatId, helpText(), helpKeyboard());
   } else if (cmd === '/status') {
-    await tg('sendMessage', { chat_id: chatId, parse_mode: 'HTML', text: statusText(), reply_markup: BTN_MAIN });
+    await sendHtml(chatId, statusText(chatId), navKeyboard('status'));
   } else if (cmd === '/timers') {
-    await tg('sendMessage', { chat_id: chatId, parse_mode: 'HTML', text: timersText(chatId), reply_markup: BTN_MAIN });
+    await sendHtml(chatId, timersText(chatId), timersKeyboard(chatId));
   } else if (cmd === '/cancel') {
     const id = text.split(/\s+/)[1];
+    if (!id) {
+      await sendHtml(chatId, 'ℹ️ <b>Как отменить таймер</b>\n<blockquote>Напиши команду с ID: <code>/cancel ID</code>. Список таймеров — в разделе «Таймеры».</blockquote>', timersKeyboard(chatId));
+      return;
+    }
     const idx = db.timers.findIndex((t) => t.chatId === chatId && t.id === id && !t.notified);
     if (idx < 0) {
-      await tg('sendMessage', { chat_id: chatId, text: '❌ Таймер не найден. Посмотри /timers' });
+      await sendHtml(chatId, '❌ <b>Таймер не найден</b>\n<blockquote>Возможно, он уже завершён или отменён.</blockquote>', timersKeyboard(chatId));
     } else {
+      const removed = db.timers[idx];
       db.timers.splice(idx, 1);
       save();
-      await tg('sendMessage', { chat_id: chatId, text: '✅ Таймер отменён.' });
+      await sendHtml(chatId, `✅ <b>Таймер отменён</b>\n<blockquote><b>${esc(clip(removed.title || 'Таймер', 150))}</b></blockquote>`, menuKeyboard());
     }
   } else if (cmd === '/rules' || cmd === '/rule') {
     await sendRule(chatId, text.split(/\s+/).slice(1).join(' '));
+  } else if (cmd === '/menu') {
+    await sendWelcome(chatId);
   } else {
-    await tg('sendMessage', { chat_id: chatId, parse_mode: 'HTML', text: '🤔 Неизвестная команда. Список: /help' });
+    await sendHtml(chatId, '🤔 <b>Неизвестная команда</b>\n<blockquote>Такой команды нет. Открой меню ниже или напиши <code>/help</code>.</blockquote>', mainMenu(chatId));
   }
+}
+
+async function showTextScreen(chatId, sourceMessage, html, keyboard) {
+  const mid = sourceMessage && sourceMessage.message_id;
+  const isPhoto = !!(sourceMessage && sourceMessage.photo);
+  if (mid && !isPhoto) {
+    const r = await tg('editMessageText', {
+      chat_id: chatId,
+      message_id: mid,
+      text: html,
+      parse_mode: 'HTML',
+      reply_markup: keyboard,
+    });
+    if (r && (r.ok || /message is not modified/i.test(String(r.description || '')))) return r;
+  }
+  if (mid && isPhoto) {
+    await tg('deleteMessage', { chat_id: chatId, message_id: mid });
+  }
+  return sendHtml(chatId, html, keyboard);
+}
+
+async function showMenuScreen(chatId, sourceMessage) {
+  const mid = sourceMessage && sourceMessage.message_id;
+  const isPhoto = !!(sourceMessage && sourceMessage.photo);
+  const caption = menuText(chatId);
+  if (mid && isPhoto) {
+    const r = await tg('editMessageCaption', {
+      chat_id: chatId,
+      message_id: mid,
+      caption,
+      parse_mode: 'HTML',
+      reply_markup: mainMenu(chatId),
+    });
+    if (r && (r.ok || /message is not modified/i.test(String(r.description || '')))) return r;
+  } else if (mid) {
+    const r = await tg('editMessageText', {
+      chat_id: chatId,
+      message_id: mid,
+      text: caption,
+      parse_mode: 'HTML',
+      reply_markup: mainMenu(chatId),
+    });
+    if (r && (r.ok || /message is not modified/i.test(String(r.description || '')))) return r;
+  }
+  return sendWelcome(chatId);
 }
 
 async function handleUpdate(update) {
   const cb = update.callback_query;
   if (cb && cb.message && cb.message.chat) {
-    await tg('answerCallbackQuery', { callback_query_id: cb.id });
     const chatId = cb.message.chat.id;
     const data = cb.data || '';
-    if (data === 'status' || data === 'restart') {
-      await tg('sendMessage', { chat_id: chatId, parse_mode: 'HTML', text: statusText(), reply_markup: BTN_MAIN });
+    if (data.startsWith('tc:')) {
+      const key = data.slice(3);
+      const idx = db.timers.findIndex((t) => t.chatId === chatId && !t.notified && timerKey(t.id) === key);
+      if (idx < 0) {
+        await tg('answerCallbackQuery', { callback_query_id: cb.id, text: 'Таймер уже завершён или отменён', show_alert: true });
+        return;
+      }
+      const removed = db.timers[idx];
+      db.timers.splice(idx, 1);
+      save();
+      await tg('answerCallbackQuery', { callback_query_id: cb.id, text: '✅ Таймер отменён: ' + clipPlain(removed.title || 'Таймер', 60) });
+      await showTextScreen(chatId, cb.message, timersText(chatId), timersKeyboard(chatId));
+      return;
+    }
+    await tg('answerCallbackQuery', { callback_query_id: cb.id });
+    if (data === 'status') {
+      await showTextScreen(chatId, cb.message, statusText(chatId), navKeyboard('status'));
+    } else if (data === 'restart') {
+      await showTextScreen(chatId, cb.message, restartText(), {
+        inline_keyboard: [[
+          { text: '📊 Статус', callback_data: 'status' },
+          { text: '🏠 Меню', callback_data: 'menu' },
+        ]],
+      });
     } else if (data === 'timers') {
-      await tg('sendMessage', { chat_id: chatId, parse_mode: 'HTML', text: timersText(chatId), reply_markup: BTN_MAIN });
+      await showTextScreen(chatId, cb.message, timersText(chatId), timersKeyboard(chatId));
+    } else if (data === 'rules') {
+      await showTextScreen(chatId, cb.message, rulesHintText(), rulesKeyboard());
+    } else if (data === 'feedback') {
+      await showTextScreen(chatId, cb.message, feedbackText(chatId), menuKeyboard());
     } else if (data === 'help') {
-      await tg('sendMessage', { chat_id: chatId, parse_mode: 'HTML', text: helpText(), reply_markup: BTN_MAIN });
+      await showTextScreen(chatId, cb.message, helpText(), helpKeyboard());
+    } else if (data === 'menu') {
+      await showMenuScreen(chatId, cb.message);
     }
     return;
   }
@@ -322,10 +677,8 @@ async function handleUpdate(update) {
   const text = String(msg.text || '').trim();
   if (!text) return;
 
-  let becameOwner = false;
   if (!db.ownerChatId) {
     db.ownerChatId = chatId;
-    becameOwner = true;
     save();
   }
 
@@ -338,48 +691,63 @@ async function handleUpdate(update) {
       db.links[code] = row;
       db.keys[apiKey] = { chatId, username: row.username, linkedAt: row.linkedAt };
       save();
-      await tg('sendMessage', {
-        chat_id: chatId,
-        parse_mode: 'HTML',
-        text: '✅ <b>Telegram подключён к Helper by Teiker</b>\n\nСюда будут приходить уведомления о рестартах, наказаниях и ответы на обращения.\n\nКоманды: /status · /help',
-        reply_markup: BTN_MAIN,
-      });
+      await sendLinked(chatId);
     } else {
-      await sendWelcome(chatId, becameOwner, false);
+      await sendWelcome(chatId);
     }
     return;
   }
 
-  if (chatId === db.ownerChatId) {
-    if (msg.reply_to_message) {
-      const target = db.feedback[String(msg.reply_to_message.message_id)];
-      if (target) {
-        await tg('sendMessage', { chat_id: target, text });
-        await tg('sendMessage', { chat_id: chatId, text: '✅ Ответ отправлен пользователю.' });
-        return;
-      }
-    }
-    if (text.startsWith('/')) {
-      await handleCommand(msg);
+  if (chatId === db.ownerChatId && msg.reply_to_message) {
+    const target = db.feedback[String(msg.reply_to_message.message_id)];
+    if (target) {
+      await sendHtml(target, [
+        '✉️ <b>Ответ от владельца</b>',
+        `<blockquote>${esc(clip(text, 3500))}</blockquote>`,
+      ].join('\n'), menuKeyboard());
+      await sendHtml(chatId, '✅ <b>Ответ отправлен</b>\n<blockquote>Пользователь получил твоё сообщение.</blockquote>');
       return;
     }
-    await tg('sendMessage', {
-      chat_id: chatId,
-      text: 'ℹ️ Ты владелец бота. Сообщения пользователей и заявки из кнопки «Обратная связь» в приложении приходят сюда автоматически. Ответить пользователю можно реплаем.',
-    });
+  }
+
+  if (text.startsWith('/')) {
+    await handleCommand(msg);
+    return;
+  }
+
+  if (chatId === db.ownerChatId) {
+    await sendHtml(chatId, [
+      '👑 <b>Панель владельца</b>',
+      '<blockquote>Ты владелец бота Helper by Teiker.</blockquote>',
+      '',
+      '<b>Обратная связь</b>',
+      '✉️ Сообщения пользователей приходят сюда — ответь реплаем, и ответ уйдёт автору.',
+      '',
+      '<b>Команды</b>',
+      '<code>/status</code> · <code>/timers</code> · <code>/help</code>',
+    ].join('\n'), menuKeyboard());
     return;
   }
 
   const own = db.ownerChatId;
   const fwd = await tg('sendMessage', {
     chat_id: own,
-    text: `📩 Обращение от ${tag(msg.from)} (${chatId}):\n\n${text}`,
+    parse_mode: 'HTML',
+    text: [
+      '📬 <b>Новое обращение</b>',
+      `<b>От:</b> ${esc(tag(msg.from))} · <code>${chatId}</code>`,
+      `🕒 <b>Время:</b> ${esc(fmtShort(Date.now()))}`,
+      '',
+      `<blockquote>${esc(clip(text, 3000))}</blockquote>`,
+      '',
+      '<i>Ответь реплаем на это сообщение — ответ уйдёт пользователю.</i>',
+    ].join('\n'),
   });
   if (fwd && fwd.ok && fwd.result && fwd.result.message_id) {
     db.feedback[String(fwd.result.message_id)] = chatId;
     save();
   }
-  await tg('sendMessage', { chat_id: chatId, text: '✅ Сообщение передано администратору. Ответ придёт сюда.' });
+  await sendHtml(chatId, '✅ <b>Сообщение отправлено</b>\n<blockquote>Я передал его владельцу. Ответ придёт сюда реплаем.</blockquote>', menuKeyboard());
 }
 
 async function poll() {
@@ -454,9 +822,18 @@ const server = http.createServer(async (req, res) => {
       const contact = String(body.contact || '').trim().slice(0, 120);
       if (!text) { json(res, 400, { ok: false, error: 'empty message' }); return; }
       if (!db.ownerChatId) { json(res, 400, { ok: false, error: 'owner not connected' }); return; }
+      const lines = [
+        '📬 <b>Новое обращение</b>',
+        '<blockquote>Сообщение из Helper by Teiker</blockquote>',
+        '',
+        `🕒 <b>Время:</b> ${esc(fmtShort(Date.now()))}`,
+      ];
+      if (contact) lines.push(`👤 <b>Контакт:</b> ${esc(clip(contact, 80))}`);
+      lines.push('', `<blockquote>${esc(clip(text, 3000))}</blockquote>`);
       const r = await tg('sendMessage', {
         chat_id: db.ownerChatId,
-        text: `📩 Обратная связь из Helper by Teiker\n\n${text}${contact ? '\n\nКонтакт: ' + contact : ''}`,
+        text: lines.join('\n'),
+        parse_mode: 'HTML',
       });
       json(res, r && r.ok ? 200 : 502, { ok: !!(r && r.ok) });
       return;
@@ -465,10 +842,15 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/notify' && req.method === 'POST') {
       if (!user) { json(res, 401, { ok: false, error: 'bad api key' }); return; }
       const body = await readBody(req);
-      const text = String(body.text || '').slice(0, 4000);
+      const text = String(body.text || '').trim().slice(0, 3000);
       if (!text) { json(res, 400, { ok: false, error: 'empty text' }); return; }
-      const r = await tg('sendMessage', { chat_id: user.chatId, text });
-      json(res, r.ok ? 200 : 502, { ok: !!r.ok });
+      const r = await tg('sendMessage', {
+        chat_id: user.chatId,
+        parse_mode: 'HTML',
+        text: ['🔔 <b>Уведомление · Helper by Teiker</b>', `<blockquote>${esc(text)}</blockquote>`].join('\n'),
+        reply_markup: menuKeyboard(),
+      });
+      json(res, r && r.ok ? 200 : 502, { ok: !!(r && r.ok) });
       return;
     }
     if (url.pathname === '/api/timers' && req.method === 'GET') {
@@ -506,21 +888,52 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => {
-  console.log(`[helper-bot] HTTP on :${PORT}`);
-  tg('setMyCommands', {
-    commands: [
-      { command: 'start', description: 'Подключить уведомления / начать' },
-      { command: 'status', description: 'Статус и время до рестарта' },
-      { command: 'timers', description: 'Активные таймеры наказаний' },
-      { command: 'rules', description: 'Найти пункт правил: /rules 1.1' },
-      { command: 'help', description: 'Помощь и команды' },
-      { command: 'id', description: 'Узнать свой chat id' },
-    ],
+function startBot() {
+  server.listen(PORT, () => {
+    console.log(`[helper-bot] HTTP on :${PORT}`);
+    tg('setMyCommands', {
+      commands: [
+        { command: 'start', description: 'Главное меню' },
+        { command: 'status', description: 'Статус и время до рестарта' },
+        { command: 'timers', description: 'Активные таймеры' },
+        { command: 'rules', description: 'Найти пункт правил: /rules 1.1' },
+        { command: 'help', description: 'Помощь и команды' },
+        { command: 'id', description: 'Узнать свой chat ID' },
+      ],
+    });
+    tg('setMyShortDescription', {
+      short_description: '💜 Helper by Teiker — рестарты, таймеры и правила «Россия Онлайн»',
+    });
+    tg('setMyDescription', {
+      description: [
+        '💜 Helper by Teiker — твой помощник на сервере «Россия Онлайн».',
+        '',
+        '⏰ Предупреждаю о плановом рестарте в 07:00 МСК.',
+        '⏳ Напоминаю о завершении таймеров наказаний и колеса удачи.',
+        '📚 Помогаю найти пункт правил.',
+        '✉️ Передаю обращения владельцу.',
+        '',
+        'Открой меню командой /start.',
+      ].join('\n'),
+    });
+    poll();
+    checkRestart();
+    checkTimers();
+    setInterval(checkRestart, 15000);
+    setInterval(checkTimers, 10000);
   });
-  poll();
-  checkRestart();
-  checkTimers();
-  setInterval(checkRestart, 15000);
-  setInterval(checkTimers, 10000);
-});
+}
+
+if (require.main === module) startBot();
+
+module.exports = {
+  menuText,
+  linkedText,
+  statusText,
+  restartText,
+  helpText,
+  feedbackText,
+  rulesHintText,
+  timersText,
+  restartInText,
+};
