@@ -89,7 +89,7 @@ function clipPlain(s, max) {
   return clip(String(s == null ? '' : s).replace(/\s+/g, ' '), max);
 }
 
-const LOGO_URL = 'https://raw.githubusercontent.com/Teikereu/helper-telegram-bot/main/logo.png';
+const BANNER_URL = 'https://raw.githubusercontent.com/Teikereu/helper-telegram-bot/main/banner.png';
 const MSK_OFFSET = 3 * 3600 * 1000;
 const MONTHS = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
 
@@ -199,17 +199,20 @@ function helpKeyboard() {
   };
 }
 
-function menuText(chatId) {
+function menuText(chatId, withHeader = true) {
   const owner = chatId === db.ownerChatId;
   const linked = isLinked(chatId);
   const count = activeTimers(chatId).length;
-  const lines = [
-    '💜 <b>HELPER BY TEIKER</b>',
-    '<i>Твой помощник на сервере «Россия Онлайн»</i>',
-    '',
-    '<blockquote>Слежу за сервером 24/7 и присылаю важное прямо в Telegram.</blockquote>',
-    '',
-  ];
+  const lines = [];
+  if (withHeader) {
+    lines.push(
+      '💜 <b>HELPER BY TEIKER</b>',
+      '<i>Твой помощник на сервере «Россия Онлайн»</i>',
+      '',
+      '<blockquote>Слежу за сервером 24/7 и присылаю важное прямо в Telegram.</blockquote>',
+      '',
+    );
+  }
   if (owner) lines.push('👑 <b>Ты — владелец бота</b>');
   lines.push(
     linked ? '✅ <b>Приложение подключено</b>' : '🔗 <b>Приложение не подключено</b>',
@@ -223,6 +226,7 @@ function menuText(chatId) {
     '✉️ Передаю сообщения владельцу',
   );
   if (!linked) lines.push('', '<i>Подключение: Helper by Teiker → Настройки → Telegram</i>');
+  if (!withHeader) lines.push('', '<i>Выбери действие кнопками ниже.</i>');
   return lines.join('\n');
 }
 function linkedText() {
@@ -357,16 +361,21 @@ function timersText(chatId) {
   return parts.join('\n');
 }
 
-async function sendPhotoCard(chatId, caption, keyboard) {
+async function sendPhotoCard(chatId, caption, keyboard, fallbackText) {
   const photo = await tg('sendPhoto', {
     chat_id: chatId,
-    photo: LOGO_URL,
+    photo: BANNER_URL,
     caption,
     parse_mode: 'HTML',
     reply_markup: keyboard,
   });
   if (!photo || !photo.ok) {
-    return tg('sendMessage', { chat_id: chatId, text: caption, parse_mode: 'HTML', reply_markup: keyboard });
+    return tg('sendMessage', {
+      chat_id: chatId,
+      text: fallbackText || caption,
+      parse_mode: 'HTML',
+      reply_markup: keyboard,
+    });
   }
   return photo;
 }
@@ -379,7 +388,7 @@ async function sendHtml(chatId, html, keyboard) {
   });
 }
 async function sendWelcome(chatId) {
-  return sendPhotoCard(chatId, menuText(chatId), mainMenu(chatId));
+  return sendPhotoCard(chatId, menuText(chatId, false), mainMenu(chatId), menuText(chatId, true));
 }
 async function sendLinked(chatId) {
   return sendPhotoCard(chatId, linkedText(), mainMenu(chatId));
@@ -606,12 +615,11 @@ async function showTextScreen(chatId, sourceMessage, html, keyboard) {
 async function showMenuScreen(chatId, sourceMessage) {
   const mid = sourceMessage && sourceMessage.message_id;
   const isPhoto = !!(sourceMessage && sourceMessage.photo);
-  const caption = menuText(chatId);
   if (mid && isPhoto) {
     const r = await tg('editMessageCaption', {
       chat_id: chatId,
       message_id: mid,
-      caption,
+      caption: menuText(chatId, false),
       parse_mode: 'HTML',
       reply_markup: mainMenu(chatId),
     });
@@ -620,7 +628,7 @@ async function showMenuScreen(chatId, sourceMessage) {
     const r = await tg('editMessageText', {
       chat_id: chatId,
       message_id: mid,
-      text: caption,
+      text: menuText(chatId, true),
       parse_mode: 'HTML',
       reply_markup: mainMenu(chatId),
     });
