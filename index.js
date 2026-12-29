@@ -20,6 +20,7 @@ const DISCORD_BOT_TOKEN = String(process.env.DISCORD_BOT_TOKEN || process.env.NE
 const DISCORD_NEWS_CHANNELS = String(process.env.DISCORD_NEWS_CHANNEL_ID || process.env.NEWS_DISCORD_CHANNEL_ID || '')
   .split(',').map((s) => s.trim()).filter(Boolean);
 const DISCORD_GUILD_ID = String(process.env.DISCORD_GUILD_ID || '').trim();
+const WIKI_CHANGELOG_URL = String(process.env.NEWS_WIKI_URL || 'https://wiki.russia.online/ru/changelogs').trim();
 const NEWS_POLL_MS = Math.max(60, Number(process.env.NEWS_POLL_MINUTES) || 5) * 60 * 1000;
 
 if (!TOKEN) {
@@ -523,6 +524,83 @@ async function fetchTelegramNews(channel) {
   const html = await res.text();
   return parseTelegramPreview(html, channel);
 }
+const WIKI_LABELS = {
+  FIX: 'Исправлено',
+  ADD: 'Добавлено',
+  CHANGE: 'Изменено',
+  UPDATE: 'Обновлено',
+  IMPROVE: 'Улучшено',
+  DELETE: 'Удалено',
+  REMOVE: 'Удалено',
+};
+function parseWikiChangelogList(html) {
+  const src = String(html || '');
+  const out = [];
+  const seen = new Set();
+  const re = /href="(?:https:\/\/wiki\.russia\.online)?\/ru\/changelogs\/(\d+)"[^>]*>([\s\S]*?)<\/a>/gi;
+  let m;
+  while ((m = re.exec(src))) {
+    const id = m[1];
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const block = m[2];
+    const timeM = block.match(/dateTime="([^"]+)"/i) || block.match(/datetime="([^"]+)"/i);
+    const titleM = block.match(/<span[^>]*>([\s\S]*?)<\/span>/i);
+    const title = stripHtml(titleM ? titleM[1] : `Сборка #${id}`);
+    const ts = timeM ? Date.parse(timeM[1]) : NaN;
+    out.push({ id, title, date: Number.isFinite(ts) ? ts : Date.now() });
+  }
+  return out.sort((a, b) => b.date - a.date);
+}
+function parseWikiChangelogPage(html, id, meta = {}) {
+  const src = String(html || '');
+  const titleM = src.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+  const title = stripHtml(titleM ? titleM[1] : (meta.title || `Сборка #${id}`)) || `Сборка #${id}`;
+  const items = [];
+  const itemRe = /<div class="flex items-start gap-2\.5"><span[^>]*>([^<]+)<\/span><div>([\s\S]*?)<\/div><\/div>/gi;
+  let m;
+  while ((m = itemRe.exec(src))) {
+    const rawLabel = stripHtml(m[1]).toUpperCase();
+    const label = WIKI_LABELS[rawLabel] || rawLabel;
+    const text = stripHtml(m[2]);
+    if (!text) continue;
+    items.push(label ? `• ${label}: ${text}` : `• ${text}`);
+  }
+  const text = items.join('\n');
+  return {
+    key: `wiki:changelog:${id}`,
+    source: 'wiki',
+    channel: 'changelog',
+    id: String(id),
+    title,
+    text,
+    url: `https://wiki.russia.online/ru/changelogs/${id}`,
+    publishedAt: Number(meta.date) || Date.now(),
+  };
+}
+async function fetchWikiChangelogs() {
+  const headers = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
+    'Accept-Language': 'ru,en;q=0.9',
+  };
+  const res = await fetchTimeout(WIKI_CHANGELOG_URL, { headers });
+  if (!res.ok) throw new Error(`wiki HTTP ${res.status}`);
+  const html = await res.text();
+  const entries = parseWikiChangelogList(html).slice(0, 6);
+  const known = new Set((db.news || []).map((n) => n.key));
+  const out = [];
+  for (const entry of entries) {
+    const key = `wiki:changelog:${entry.id}`;
+    if (known.has(key)) continue;
+    const pageUrl = `https://wiki.russia.online/ru/changelogs/${entry.id}`;
+    const pageRes = await fetchTimeout(pageUrl, { headers });
+    if (!pageRes.ok) continue;
+    const pageHtml = await pageRes.text();
+    const item = parseWikiChangelogPage(pageHtml, entry.id, entry);
+    if (item.text) out.push(item);
+  }
+  return out;
+}
 function cleanDiscordText(raw) {
   return String(raw || '')
     .replace(/<a?:\w+:\d+>/g, '')
@@ -588,8 +666,14 @@ function newsSafeUrl(url) {
 function escAttr(s) {
   return esc(s).replace(/"/g, '&quot;');
 }
+function newsSourceLabel(item) {
+  if (item.source === 'discord') return 'Discord';
+  if (item.source === 'wiki') return 'Changelog';
+  return 'Telegram';
+}
 function newsLink(item, maxLen = 110) {
-  const title = esc(clipPlain(item.text || '', maxLen));
+  const raw = item.title ? `${item.title}: ${item.text || ''}` : (item.text || '');
+  const title = esc(clipPlain(raw, maxLen));
   const url = newsSafeUrl(item.url);
   return url ? `<a href="${escAttr(url)}">${title}</a>` : title;
 }
@@ -621,7 +705,7 @@ function newsText() {
     '',
   ];
   for (const n of items) {
-    const src = n.source === 'discord' ? 'Discord' : 'Telegram';
+    const src = newsSourceLabel(n);
     lines.push(`• ${newsLink(n, 120)}`);
     lines.push(`  <i>${src} · ${esc(fmtShort(n.publishedAt))}</i>`);
   }
@@ -640,15 +724,21 @@ function buildNewsDigest(now = Date.now()) {
 }
 async function sendTechAlert(item) {
   const url = newsSafeUrl(item.url);
-  const src = item.source === 'discord' ? 'Discord' : 'Telegram';
+  const src = newsSourceLabel(item);
+  const isWiki = item.source === 'wiki';
   const lines = [
-    '⚠️ <b>Техническое уведомление · Россия Онлайн</b>',
-    '<blockquote>Разработчики сообщают о технической проблеме или работах.</blockquote>',
+    isWiki ? '🛠 <b>Технические изменения · Россия Онлайн</b>' : '⚠️ <b>Техническое уведомление · Россия Онлайн</b>',
+    isWiki
+      ? '<blockquote>Официальный changelog проекта: исправления и технические правки.</blockquote>'
+      : '<blockquote>Разработчики сообщают о технической проблеме или работах.</blockquote>',
     '',
-    `<blockquote>${esc(clip(item.text || '', 900))}</blockquote>`,
+  ];
+  if (item.title) lines.push(`<b>${esc(clip(item.title, 100))}</b>`, '');
+  lines.push(
+    `<blockquote>${esc(clip(item.text || '', 1200))}</blockquote>`,
     '',
     `<i>Источник: ${src} · ${esc(fmtShort(item.publishedAt))}</i>`,
-  ];
+  );
   const keyboard = url
     ? { inline_keyboard: [[{ text: '🔗 Открыть публикацию', url }, { text: '🏠 Меню', callback_data: 'menu' }]] }
     : menuKeyboard();
@@ -701,6 +791,14 @@ async function checkNews(force = false) {
         await ingest('tg', channel, items);
       } catch (err) {
         console.error('[news:tg]', channel, err.message);
+      }
+    }
+    if (WIKI_CHANGELOG_URL) {
+      try {
+        const items = await fetchWikiChangelogs();
+        await ingest('wiki', 'changelog', items);
+      } catch (err) {
+        console.error('[news:wiki]', err.message);
       }
     }
     for (const channelId of DISCORD_NEWS_CHANNELS) {
@@ -1277,6 +1375,9 @@ module.exports = {
   buildNewsDigest,
   parseTelegramPreview,
   parseDiscordMessages,
+  parseWikiChangelogList,
+  parseWikiChangelogPage,
+  fetchWikiChangelogs,
   stripHtml,
   isTechNews,
   newsSafeUrl,
