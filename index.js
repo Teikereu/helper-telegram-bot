@@ -12,7 +12,24 @@ const crypto = require('node:crypto');
 const TOKEN = String(process.env.BOT_TOKEN || '').trim();
 const OWNER_ENV = String(process.env.ADMIN_CHAT_ID || process.env.OWNER_CHAT_ID || '').trim();
 const PORT = Number(process.env.PORT) || 3000;
-const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data.json');
+
+function resolveDataFile() {
+  const fromEnv = String(process.env.DATA_FILE || '').trim();
+  if (fromEnv) return fromEnv;
+  const dataDir = String(process.env.DATA_DIR || '').trim();
+  if (dataDir) return path.join(dataDir, 'data.json');
+  // Bothost: каталог /app/data сохраняется между обновлениями из Git.
+  if (process.platform !== 'win32' && fs.existsSync('/app')) {
+    try {
+      const persistentDir = '/app/data';
+      fs.mkdirSync(persistentDir, { recursive: true });
+      if (fs.existsSync(persistentDir)) return path.join(persistentDir, 'data.json');
+    } catch {}
+  }
+  return path.join(__dirname, 'data.json');
+}
+
+const DATA_FILE = resolveDataFile();
 const API = `https://api.telegram.org/bot${TOKEN}`;
 const NEWS_TG_CHANNELS = String(process.env.NEWS_TG_CHANNELS || process.env.NEWS_TG_CHANNEL || 'russiaonline')
   .split(',').map((s) => s.trim().replace(/^@/, '')).filter(Boolean);
@@ -39,6 +56,20 @@ let db = {
   newsState: { channels: {}, lastDigestDate: '' },
 };
 
+function migrateLegacyData() {
+  try {
+    const legacy = path.join(__dirname, 'data.json');
+    if (path.resolve(legacy) === path.resolve(DATA_FILE)) return;
+    if (fs.existsSync(DATA_FILE) || !fs.existsSync(legacy)) return;
+    const dir = path.dirname(DATA_FILE);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    fs.copyFileSync(legacy, DATA_FILE);
+    console.log('[data] migrated legacy data to', DATA_FILE);
+  } catch (err) {
+    console.error('[data] migration failed:', err.message);
+  }
+}
+
 function load() {
   try {
     if (fs.existsSync(DATA_FILE)) {
@@ -62,11 +93,21 @@ function save() {
   try {
     const dir = path.dirname(DATA_FILE);
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(DATA_FILE, JSON.stringify(db, null, 2));
+    const json = JSON.stringify(db, null, 2);
+    const tmp = DATA_FILE + '.tmp';
+    try {
+      fs.writeFileSync(tmp, json);
+      fs.renameSync(tmp, DATA_FILE);
+    } catch {
+      fs.writeFileSync(DATA_FILE, json);
+      try { fs.unlinkSync(tmp); } catch {}
+    }
   } catch (err) {
     console.error('[data] save failed:', err.message);
   }
 }
+migrateLegacyData();
+console.log('[data] file:', DATA_FILE);
 load();
 
 function newKey() { return crypto.randomBytes(24).toString('hex'); }
@@ -1237,6 +1278,7 @@ const server = http.createServer(async (req, res) => {
         ownerConnected: !!db.ownerChatId,
         targets: allTargets().length,
         news: db.news.length,
+        dataFile: DATA_FILE,
         time: new Date().toISOString(),
       });
       return;
@@ -1383,4 +1425,5 @@ module.exports = {
   newsSafeUrl,
   checkNews,
   cleanDiscordText,
+  DATA_FILE,
 };
