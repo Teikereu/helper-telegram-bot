@@ -236,6 +236,27 @@ function timersKeyboard(chatId) {
   rows.push([{ text: '🔄 Обновить', callback_data: 'timers' }, { text: '🏠 Меню', callback_data: 'menu' }]);
   return { inline_keyboard: rows };
 }
+const QUICK_RULES = [
+  ['5.1', 'DM'],
+  ['5.2', 'DB'],
+  ['5.4', 'NLR'],
+  ['5.8', 'MG'],
+  ['5.18', 'Зоны'],
+  ['6.8', 'Баги'],
+  ['6.16', 'Софт'],
+  ['6.21', 'Реал'],
+];
+function quickRulesKeyboard() {
+  const rows = [];
+  for (let i = 0; i < QUICK_RULES.length; i += 2) {
+    rows.push(QUICK_RULES.slice(i, i + 2).map(([num, label]) => ({
+      text: `${num} · ${label}`,
+      callback_data: 'r:' + num,
+    })));
+  }
+  rows.push([{ text: '🏠 Меню', callback_data: 'menu' }]);
+  return { inline_keyboard: rows };
+}
 function rulesKeyboard() {
   return {
     inline_keyboard: [[
@@ -276,7 +297,7 @@ function menuText(chatId, withHeader = true) {
     '<b>Что я умею</b>',
     '⏰ Предупреждаю о рестарте в <b>07:00 МСК</b>',
     '📰 Слежу за новостями и техническими уведомлениями',
-    '⏳ Напоминаю о завершении наказаний и колеса',
+    '⏳ Ставлю таймеры и напоминания: /remind 30m текст',
     '📚 Помогаю найти пункт правил',
     '✉️ Передаю сообщения владельцу',
   );
@@ -346,6 +367,7 @@ function helpText() {
     '<code>/status</code> — статус и время до рестарта',
     '<code>/news</code> — новости и обновления проекта',
     '<code>/timers</code> — активные таймеры',
+    '<code>/remind 30m текст</code> — поставить таймер-напоминание',
     '<code>/cancel ID</code> — отменить таймер',
     '<code>/rules 1.1</code> — найти пункт правил',
     '<code>/id</code> — твой chat ID',
@@ -376,10 +398,10 @@ function feedbackText(chatId) {
 }
 function rulesHintText() {
   return [
-    '📚 <b>Правила сервера</b>',
-    '<blockquote>Введи номер пункта — пришлю полный текст и наказание.</blockquote>',
+    '📚 <b>Правила проекта</b>',
+    '<blockquote>Выбери частый пункт кнопкой ниже или введи номер/название вручную.</blockquote>',
     '',
-    '<b>Как искать</b>',
+    '<b>Поиск вручную</b>',
     '• по номеру: <code>/rules 1.1</code>',
     '• по названию: <code>/rules оскорбление</code>',
   ].join('\n');
@@ -391,7 +413,8 @@ function timersText(chatId) {
       '⏳ <b>Активные таймеры</b>',
       '<blockquote>Сейчас таймеров нет — можно не переживать.</blockquote>',
       '',
-      'Запусти таймер наказания или колесо удачи в <b>Helper by Teiker</b> — я напомню, когда время выйдет.',
+      'Запусти таймер в <b>Helper by Teiker</b> или поставь напоминание прямо здесь:',
+      '<code>/remind 30m Название</code>',
     ].join('\n');
   }
   const now = Date.now();
@@ -981,7 +1004,7 @@ function findRules(query) {
 async function sendRule(chatId, query) {
   const q = String(query || '').trim();
   if (!q) {
-    await sendHtml(chatId, rulesHintText(), rulesKeyboard());
+    await sendHtml(chatId, rulesHintText(), quickRulesKeyboard());
     return;
   }
   const items = findRules(q);
@@ -1006,6 +1029,62 @@ async function sendRule(chatId, query) {
     if (it.penalty) lines.push('', `⚠️ <b>Наказание:</b> ${esc(clip(String(it.penalty), 700))}`);
     await sendHtml(chatId, lines.join('\n'), rulesKeyboard());
   }
+}
+
+function parseDurationToken(token) {
+  const s = String(token || '').trim().toLowerCase();
+  if (!s) return 0;
+  const re = /(\d+)\s*(дн(?:я|ей)?|д|d|час(?:а|ов)?|ч|h|мин(?:ут(?:а|ы)?)?|м|m)/g;
+  let total = 0;
+  let consumed = 0;
+  let m;
+  while ((m = re.exec(s))) {
+    consumed += m[0].length;
+    const n = Number(m[1]);
+    const u = m[2];
+    if (/^(д|дн|d)/.test(u)) total += n * 1440;
+    else if (/^(ч|час|h)/.test(u)) total += n * 60;
+    else total += n;
+  }
+  return consumed === s.length && total > 0 ? total : 0;
+}
+function reminderUsageText() {
+  return [
+    '⏳ <b>Как поставить таймер</b>',
+    '<blockquote>Напиши команду с длительностью и названием:\n<code>/remind 30m Деморган</code>\n<code>/remind 1h30m Колесо удачи</code></blockquote>',
+    '',
+    'Поддерживаются <code>m</code> (минуты), <code>h</code> (часы) и <code>d</code> (дни).',
+    'Активные таймеры и кнопки отмены — в разделе <b>«Таймеры»</b>.',
+  ].join('\n');
+}
+async function handleReminderCommand(chatId, text) {
+  const rest = String(text || '').replace(/^\/\S+\s*/, '').trim();
+  const m = rest.match(/^(\S+)\s+([\s\S]+)$/);
+  if (!m) {
+    await sendHtml(chatId, reminderUsageText(), menuKeyboard());
+    return;
+  }
+  const mins = parseDurationToken(m[1]);
+  const title = clip(m[2], 150);
+  if (!mins || mins < 1 || mins > 60 * 24 * 30 || !title) {
+    await sendHtml(chatId, '❌ <b>Не понял длительность или название</b>\n\n' + reminderUsageText(), menuKeyboard());
+    return;
+  }
+  if (activeTimers(chatId).length >= 25) {
+    await sendHtml(chatId, '⏳ <b>Слишком много активных таймеров</b>\n<blockquote>Отмени ненужные в разделе «Таймеры», затем создай новый.</blockquote>', timersKeyboard(chatId));
+    return;
+  }
+  const createdAt = Date.now();
+  const endAt = createdAt + mins * 60000;
+  const id = 'b' + createdAt.toString(36) + crypto.randomBytes(2).toString('hex');
+  db.timers.push({ id, chatId, title, endAt, notified: false, createdAt });
+  save();
+  await sendHtml(chatId, [
+    '⏳ <b>Таймер установлен</b>',
+    `<blockquote><b>${esc(title)}</b>\n⏰ ${esc(fmtShort(endAt))} · через ${esc(fmtDuration(endAt - Date.now()))}</blockquote>`,
+    '',
+    `<i>ID:</i> <code>${esc(id)}</code>`,
+  ].join('\n'), timersKeyboard(chatId));
 }
 
 async function handleCommand(msg) {
@@ -1037,6 +1116,8 @@ async function handleCommand(msg) {
     }
   } else if (cmd === '/rules' || cmd === '/rule') {
     await sendRule(chatId, text.split(/\s+/).slice(1).join(' '));
+  } else if (cmd === '/remind' || cmd === '/timer' || cmd === '/addtimer') {
+    await handleReminderCommand(chatId, text);
   } else if (cmd === '/news') {
     await checkNews(true);
     await sendHtml(chatId, newsText(), navKeyboard('news'));
@@ -1125,8 +1206,10 @@ async function handleUpdate(update) {
     } else if (data === 'news') {
       await checkNews(true);
       await showTextScreen(chatId, cb.message, newsText(), navKeyboard('news'));
+    } else if (data.startsWith('r:')) {
+      await sendRule(chatId, data.slice(2));
     } else if (data === 'rules') {
-      await showTextScreen(chatId, cb.message, rulesHintText(), rulesKeyboard());
+      await showTextScreen(chatId, cb.message, rulesHintText(), quickRulesKeyboard());
     } else if (data === 'feedback') {
       await showTextScreen(chatId, cb.message, feedbackText(chatId), menuKeyboard());
     } else if (data === 'help') {
@@ -1371,6 +1454,7 @@ function startBot() {
         { command: 'status', description: 'Статус и время до рестарта' },
         { command: 'news', description: 'Новости и обновления проекта' },
         { command: 'timers', description: 'Активные таймеры' },
+        { command: 'remind', description: 'Напоминание: /remind 30m текст' },
         { command: 'rules', description: 'Найти пункт правил: /rules 1.1' },
         { command: 'help', description: 'Помощь и команды' },
         { command: 'id', description: 'Узнать свой chat ID' },
@@ -1385,6 +1469,7 @@ function startBot() {
         '',
         '⏰ Предупреждаю о плановом рестарте в 07:00 МСК.',
         '⏳ Напоминаю о завершении таймеров наказаний и колеса удачи.',
+        '⏱ Можно ставить свои напоминания: /remind 30m текст.',
         '📚 Помогаю найти пункт правил.',
         '✉️ Передаю обращения владельцу.',
         '',
@@ -1425,5 +1510,6 @@ module.exports = {
   newsSafeUrl,
   checkNews,
   cleanDiscordText,
+  parseDurationToken,
   DATA_FILE,
 };
