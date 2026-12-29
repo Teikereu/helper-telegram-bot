@@ -43,7 +43,7 @@ function load() {
     if (fs.existsSync(DATA_FILE)) {
       const raw = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
       db = {
-        ownerChatId: raw.ownerChatId || db.ownerChatId,
+        ownerChatId: OWNER_ENV ? Number(OWNER_ENV) : (raw.ownerChatId || db.ownerChatId),
         links: raw.links || {},
         keys: raw.keys || {},
         timers: Array.isArray(raw.timers) ? raw.timers : [],
@@ -434,7 +434,12 @@ function allTargets() {
 }
 
 async function broadcast(html, keyboard) {
-  for (const chatId of allTargets()) {
+  const targets = allTargets();
+  if (!targets.length) {
+    console.warn('[broadcast] skipped: no targets (owner is not connected)');
+    return false;
+  }
+  for (const chatId of targets) {
     await tg('sendMessage', {
       chat_id: chatId,
       text: html,
@@ -442,6 +447,7 @@ async function broadcast(html, keyboard) {
       ...(keyboard ? { reply_markup: keyboard } : {}),
     });
   }
+  return true;
 }
 
 function getNewsState() {
@@ -729,6 +735,12 @@ async function checkRestart() {
   const now = 7 * 60;
   let changed = false;
   const state = getNewsState();
+  if (!allTargets().length) {
+    if ((minutes >= ten && minutes < ten + 5) || (minutes >= now && minutes < now + 5)) {
+      console.warn('[restart] skipped: no targets (owner is not connected)');
+    }
+    return;
+  }
   if (minutes >= ten && minutes < ten + 5 && !db.restart[date + ':10']) {
     db.restart[date + ':10'] = true;
     changed = true;
@@ -1120,7 +1132,15 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://localhost:${PORT}`);
   try {
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/api/health')) {
-      json(res, 200, { ok: true, service: 'helper-teiker-bot', linkedChats: Object.keys(db.keys).length });
+      json(res, 200, {
+        ok: true,
+        service: 'helper-teiker-bot',
+        linkedChats: Object.keys(db.keys).length,
+        ownerConnected: !!db.ownerChatId,
+        targets: allTargets().length,
+        news: db.news.length,
+        time: new Date().toISOString(),
+      });
       return;
     }
     if (req.method === 'GET' && url.pathname === '/api/link/status') {
