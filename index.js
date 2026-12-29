@@ -142,7 +142,7 @@ function clipPlain(s, max) {
   return clip(String(s == null ? '' : s).replace(/\s+/g, ' '), max);
 }
 
-const BANNER_URL = 'https://raw.githubusercontent.com/Teikereu/helper-telegram-bot/main/banner-v3.png';
+const BANNER_URL = 'https://raw.githubusercontent.com/Teikereu/helper-telegram-bot/main/banner-v4.png';
 const MSK_OFFSET = 3 * 3600 * 1000;
 const MONTHS = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
 
@@ -261,7 +261,7 @@ function menuText(chatId, withHeader = true) {
   if (withHeader) {
     lines.push(
       '💜 <b>HELPER BY TEIKER</b>',
-      '<i>Твой помощник на сервере «Россия Онлайн»</i>',
+      '<i>Твой помощник на проекте «Россия Онлайн»</i>',
       '',
       '<blockquote>Слежу за сервером 24/7 и присылаю важное прямо в Telegram.</blockquote>',
       '',
@@ -1381,7 +1381,7 @@ function startBot() {
     });
     tg('setMyDescription', {
       description: [
-        '💜 Helper by Teiker — твой помощник на сервере «Россия Онлайн».',
+        '💜 Helper by Teiker — твой помощник на проекте «Россия Онлайн».',
         '',
         '⏰ Предупреждаю о плановом рестарте в 07:00 МСК.',
         '⏳ Напоминаю о завершении таймеров наказаний и колеса удачи.',
