@@ -14,6 +14,13 @@ const OWNER_ENV = String(process.env.ADMIN_CHAT_ID || process.env.OWNER_CHAT_ID 
 const PORT = Number(process.env.PORT) || 3000;
 const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data.json');
 const API = `https://api.telegram.org/bot${TOKEN}`;
+const NEWS_TG_CHANNELS = String(process.env.NEWS_TG_CHANNELS || process.env.NEWS_TG_CHANNEL || 'russiaonline')
+  .split(',').map((s) => s.trim().replace(/^@/, '')).filter(Boolean);
+const DISCORD_BOT_TOKEN = String(process.env.DISCORD_BOT_TOKEN || process.env.NEWS_DISCORD_TOKEN || '').trim();
+const DISCORD_NEWS_CHANNELS = String(process.env.DISCORD_NEWS_CHANNEL_ID || process.env.NEWS_DISCORD_CHANNEL_ID || '')
+  .split(',').map((s) => s.trim()).filter(Boolean);
+const DISCORD_GUILD_ID = String(process.env.DISCORD_GUILD_ID || '').trim();
+const NEWS_POLL_MS = Math.max(60, Number(process.env.NEWS_POLL_MINUTES) || 5) * 60 * 1000;
 
 if (!TOKEN) {
   console.error('BOT_TOKEN is required');
@@ -27,6 +34,8 @@ let db = {
   timers: [],
   feedback: {},
   restart: {},
+  news: [],
+  newsState: { channels: {}, lastDigestDate: '' },
 };
 
 function load() {
@@ -40,6 +49,8 @@ function load() {
         timers: Array.isArray(raw.timers) ? raw.timers : [],
         feedback: raw.feedback || {},
         restart: raw.restart || {},
+        news: Array.isArray(raw.news) ? raw.news : [],
+        newsState: raw.newsState && typeof raw.newsState === 'object' ? raw.newsState : { channels: {}, lastDigestDate: '' },
       };
     }
   } catch (err) {
@@ -168,9 +179,10 @@ function mainMenu(chatId) {
   const count = chatId ? activeTimers(chatId).length : 0;
   return {
     inline_keyboard: [
-      [{ text: '📊 Статус', callback_data: 'status' }, { text: '⏰ До рестарта', callback_data: 'restart' }],
-      [{ text: count ? `⏳ Таймеры · ${count}` : '⏳ Таймеры', callback_data: 'timers' }, { text: '📚 Правила', callback_data: 'rules' }],
-      [{ text: '✉️ Обратная связь', callback_data: 'feedback' }, { text: 'ℹ️ Помощь', callback_data: 'help' }],
+      [{ text: '📊 Статус', callback_data: 'status' }, { text: '📰 Новости', callback_data: 'news' }],
+      [{ text: '⏰ До рестарта', callback_data: 'restart' }, { text: count ? `⏳ Таймеры · ${count}` : '⏳ Таймеры', callback_data: 'timers' }],
+      [{ text: '📚 Правила', callback_data: 'rules' }, { text: '✉️ Обратная связь', callback_data: 'feedback' }],
+      [{ text: 'ℹ️ Помощь', callback_data: 'help' }],
     ],
   };
 }
@@ -221,6 +233,7 @@ function menuText(chatId, withHeader = true) {
     '',
     '<b>Что я умею</b>',
     '⏰ Предупреждаю о рестарте в <b>07:00 МСК</b>',
+    '📰 Слежу за новостями и техническими уведомлениями',
     '⏳ Напоминаю о завершении наказаний и колеса',
     '📚 Помогаю найти пункт правил',
     '✉️ Передаю сообщения владельцу',
@@ -236,6 +249,8 @@ function linkedText() {
     '',
     '<b>Что будет приходить</b>',
     '⏰ Рестарты сервера · 06:50 и 07:00 МСК',
+    '📰 Что нового добавили и новости проекта',
+    '⚠️ Технические уведомления разработчиков',
     '⏳ Завершение таймеров наказаний и колеса',
     '✉️ Ответы на обращения',
     '',
@@ -287,6 +302,7 @@ function helpText() {
     '<b>Команды</b>',
     '<code>/start</code> — главное меню',
     '<code>/status</code> — статус и время до рестарта',
+    '<code>/news</code> — новости и обновления проекта',
     '<code>/timers</code> — активные таймеры',
     '<code>/cancel ID</code> — отменить таймер',
     '<code>/rules 1.1</code> — найти пункт правил',
@@ -428,6 +444,277 @@ async function broadcast(html, keyboard) {
   }
 }
 
+function getNewsState() {
+  if (!db.newsState || typeof db.newsState !== 'object') db.newsState = { channels: {}, lastDigestDate: '' };
+  if (!db.newsState.channels || typeof db.newsState.channels !== 'object') db.newsState.channels = {};
+  return db.newsState;
+}
+function decodeHtmlEntities(input) {
+  return String(input || '')
+    .replace(/&#x([0-9a-f]+);/gi, (m, h) => { try { return String.fromCodePoint(parseInt(h, 16)); } catch { return ''; } })
+    .replace(/&#(\d+);/g, (m, d) => { try { return String.fromCodePoint(Number(d)); } catch { return ''; } })
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+function stripHtml(html) {
+  return decodeHtmlEntities(String(html || '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|blockquote|li|h\d)>/gi, '\n')
+    .replace(/<[^>]+>/g, ''))
+    .replace(/\u00a0/g, ' ')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+function parseTelegramPreview(html, channel) {
+  const src = String(html || '');
+  const marks = [];
+  const re = /data-post="([^"\/]+)\/(\d+)"/g;
+  let m;
+  while ((m = re.exec(src))) marks.push({ index: m.index, channel: m[1], id: m[2] });
+  const out = [];
+  for (let i = 0; i < marks.length; i++) {
+    const a = marks[i];
+    const chunk = src.slice(a.index, i + 1 < marks.length ? marks[i + 1].index : src.length);
+    const tm = chunk.match(/<div class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
+    if (!tm) continue;
+    const text = stripHtml(tm[1]);
+    if (!text) continue;
+    const timeM = chunk.match(/<time[^>]*datetime="([^"]+)"/i);
+    const publishedAt = timeM ? Date.parse(timeM[1]) : NaN;
+    const ch = a.channel || channel;
+    const id = `${ch}/${a.id}`;
+    out.push({
+      key: `tg:${id}`,
+      source: 'tg',
+      channel: ch,
+      id,
+      text,
+      url: `https://t.me/${ch}/${a.id}`,
+      publishedAt: Number.isFinite(publishedAt) ? publishedAt : Date.now(),
+    });
+  }
+  const map = new Map(out.map((x) => [x.key, x]));
+  return [...map.values()].sort((a, b) => a.publishedAt - b.publishedAt);
+}
+function fetchTimeout(url, opts = {}, ms = 15000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  return fetch(url, { ...opts, signal: ctrl.signal }).finally(() => clearTimeout(timer));
+}
+async function fetchTelegramNews(channel) {
+  const res = await fetchTimeout(`https://t.me/s/${encodeURIComponent(channel)}`, {
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
+      'Accept-Language': 'ru,en;q=0.9',
+    },
+  });
+  if (!res.ok) throw new Error(`t.me HTTP ${res.status}`);
+  const html = await res.text();
+  return parseTelegramPreview(html, channel);
+}
+function cleanDiscordText(raw) {
+  return String(raw || '')
+    .replace(/<a?:\w+:\d+>/g, '')
+    .replace(/<@&?\d+>/g, '@упоминание')
+    .replace(/<#\d+>/g, '#канал')
+    .replace(/<@!?\d+>/g, '@пользователь')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '$1 ($2)')
+    .replace(/\*\*|__|~~|\|\||`+/g, '')
+    .replace(/\r/g, '')
+    .trim();
+}
+function parseDiscordMessages(arr, channelId) {
+  const out = [];
+  for (const m of Array.isArray(arr) ? arr : []) {
+    if (!m || !m.id) continue;
+    const parts = [];
+    if (m.content) parts.push(cleanDiscordText(m.content));
+    for (const e of Array.isArray(m.embeds) ? m.embeds : []) {
+      if (e.title) parts.push(cleanDiscordText(e.title));
+      if (e.description) parts.push(cleanDiscordText(e.description));
+      for (const f of Array.isArray(e.fields) ? e.fields : []) {
+        if (f.name || f.value) parts.push(cleanDiscordText(`${f.name || ''}${f.name && f.value ? ': ' : ''}${f.value || ''}`));
+      }
+    }
+    const text = parts.filter(Boolean).join('\n').trim();
+    if (!text) continue;
+    const id = String(m.id);
+    const url = DISCORD_GUILD_ID
+      ? `https://discord.com/channels/${DISCORD_GUILD_ID}/${channelId}/${id}`
+      : '';
+    out.push({
+      key: `discord:${channelId}:${id}`,
+      source: 'discord',
+      channel: channelId,
+      id,
+      text,
+      url,
+      publishedAt: Date.parse(m.timestamp) || Date.now(),
+    });
+  }
+  return out.sort((a, b) => a.publishedAt - b.publishedAt);
+}
+async function fetchDiscordNews(channelId) {
+  if (!DISCORD_BOT_TOKEN) throw new Error('DISCORD_BOT_TOKEN is not set');
+  const res = await fetchTimeout(`https://discord.com/api/v10/channels/${encodeURIComponent(channelId)}/messages?limit=20`, {
+    headers: {
+      Authorization: `Bot ${DISCORD_BOT_TOKEN}`,
+      'User-Agent': 'HelperByTeiker/1.0',
+    },
+  });
+  if (!res.ok) throw new Error(`discord HTTP ${res.status}`);
+  const data = await res.json();
+  return parseDiscordMessages(data, channelId);
+}
+const NEWS_ALERT_RE = /(техническ|тех\.?\s*работ|техработ|неполадк|сбой|ошибк|баг|вылет|лаг|зависан|недоступ|не работает|отключ|профилакт|ремонт|авари|maintenance|downtime|crash|hotfix|дисконнект|исправлен|почин|фикс)/i;
+function isTechNews(text) {
+  return NEWS_ALERT_RE.test(String(text || ''));
+}
+function newsSafeUrl(url) {
+  const u = String(url || '');
+  return /^https:\/\/(t\.me|telegram\.me|discord\.com)\//i.test(u) ? u : '';
+}
+function escAttr(s) {
+  return esc(s).replace(/"/g, '&quot;');
+}
+function newsLink(item, maxLen = 110) {
+  const title = esc(clipPlain(item.text || '', maxLen));
+  const url = newsSafeUrl(item.url);
+  return url ? `<a href="${escAttr(url)}">${title}</a>` : title;
+}
+function uniqueNews(items) {
+  const seen = new Set();
+  return (Array.isArray(items) ? items : []).filter((n) => {
+    const k = String(n.text || '').toLowerCase().replace(/\s+/g, ' ').slice(0, 70);
+    if (!k || seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+function recentNews(limit = 6) {
+  return uniqueNews((db.news || []).slice().sort((a, b) => b.publishedAt - a.publishedAt)).slice(0, limit);
+}
+function newsText() {
+  const items = recentNews(6);
+  if (!items.length) {
+    return [
+      '📰 <b>Новости · Россия Онлайн</b>',
+      '<blockquote>Свежих публикаций пока нет — я слежу за официальными каналами проекта.</blockquote>',
+      '',
+      'Как только появятся новости или технические уведомления разработчиков, я покажу их здесь и пришлю к рестарту.',
+    ].join('\n');
+  }
+  const lines = [
+    '📰 <b>Новости · Россия Онлайн</b>',
+    '<blockquote>Последние публикации из официальных каналов проекта.</blockquote>',
+    '',
+  ];
+  for (const n of items) {
+    const src = n.source === 'discord' ? 'Discord' : 'Telegram';
+    lines.push(`• ${newsLink(n, 120)}`);
+    lines.push(`  <i>${src} · ${esc(fmtShort(n.publishedAt))}</i>`);
+  }
+  return lines.join('\n');
+}
+function buildNewsDigest(now = Date.now()) {
+  const items = uniqueNews((db.news || [])
+    .filter((n) => n.publishedAt >= now - 24 * 3600 * 1000 && n.publishedAt <= now + 120000)
+    .sort((a, b) => b.publishedAt - a.publishedAt)).slice(0, 5);
+  if (!items.length) {
+    return ['<b>📰 Что нового</b>', '<i>За последние 24 часа новых публикаций не было.</i>'].join('\n');
+  }
+  const lines = ['<b>📰 Что нового к рестарту</b>'];
+  for (const n of items) lines.push(`• ${newsLink(n, 105)}`);
+  return lines.join('\n');
+}
+async function sendTechAlert(item) {
+  const url = newsSafeUrl(item.url);
+  const src = item.source === 'discord' ? 'Discord' : 'Telegram';
+  const lines = [
+    '⚠️ <b>Техническое уведомление · Россия Онлайн</b>',
+    '<blockquote>Разработчики сообщают о технической проблеме или работах.</blockquote>',
+    '',
+    `<blockquote>${esc(clip(item.text || '', 900))}</blockquote>`,
+    '',
+    `<i>Источник: ${src} · ${esc(fmtShort(item.publishedAt))}</i>`,
+  ];
+  const keyboard = url
+    ? { inline_keyboard: [[{ text: '🔗 Открыть публикацию', url }, { text: '🏠 Меню', callback_data: 'menu' }]] }
+    : menuKeyboard();
+  await broadcast(lines.join('\n'), keyboard);
+}
+let newsPollBusy = false;
+let lastNewsPollAt = 0;
+async function checkNews(force = false) {
+  if (newsPollBusy) return;
+  if (!force && Date.now() - lastNewsPollAt < 30000) return;
+  newsPollBusy = true;
+  lastNewsPollAt = Date.now();
+  try {
+    const state = getNewsState();
+    let changed = false;
+    const ingest = async (source, channelKey, items) => {
+      if (!Array.isArray(items) || !items.length) return;
+      const scope = `${source}:${channelKey}`;
+      const first = !state.channels[scope];
+      if (first) {
+        state.channels[scope] = { ready: true, lastPollAt: Date.now() };
+        changed = true;
+      }
+      const known = new Set((db.news || []).map((n) => n.key));
+      const fresh = [];
+      for (const item of items) {
+        if (!item || !item.key || known.has(item.key)) continue;
+        known.add(item.key);
+        item.fetchedAt = Date.now();
+        item.alerted = first;
+        db.news.push(item);
+        fresh.push(item);
+        changed = true;
+      }
+      if (fresh.length) {
+        db.news = db.news.sort((a, b) => b.publishedAt - a.publishedAt).slice(0, 120);
+        save();
+        for (const item of fresh) {
+          if (!first && isTechNews(item.text)) {
+            item.alerted = true;
+            await sendTechAlert(item);
+            save();
+          }
+        }
+      }
+    };
+    for (const channel of NEWS_TG_CHANNELS) {
+      try {
+        const items = await fetchTelegramNews(channel);
+        await ingest('tg', channel, items);
+      } catch (err) {
+        console.error('[news:tg]', channel, err.message);
+      }
+    }
+    for (const channelId of DISCORD_NEWS_CHANNELS) {
+      if (!DISCORD_BOT_TOKEN) {
+        console.error('[news:discord] DISCORD_BOT_TOKEN is not set');
+        break;
+      }
+      try {
+        const items = await fetchDiscordNews(channelId);
+        await ingest('discord', channelId, items);
+      } catch (err) {
+        console.error('[news:discord]', channelId, err.message);
+      }
+    }
+    if (changed) save();
+  } finally {
+    newsPollBusy = false;
+  }
+}
+
 function moscowNow() {
   const d = new Date(Date.now() + MSK_OFFSET);
   return {
@@ -441,15 +728,21 @@ async function checkRestart() {
   const ten = 6 * 60 + 50;
   const now = 7 * 60;
   let changed = false;
+  const state = getNewsState();
   if (minutes >= ten && minutes < ten + 5 && !db.restart[date + ':10']) {
     db.restart[date + ':10'] = true;
     changed = true;
-    await broadcast([
+    try { await checkNews(true); } catch {}
+    state.lastDigestDate = date;
+    const text = [
       '⏰ <b>Рестарт через 10 минут</b>',
       '<blockquote>Плановый рестарт сервера начнётся в <b>07:00 МСК</b>. Успей завершить игровые дела.</blockquote>',
-    ].join('\n'), {
+      '',
+      buildNewsDigest(),
+    ].join('\n');
+    await broadcast(text, {
       inline_keyboard: [[
-        { text: '⏰ До рестарта', callback_data: 'restart' },
+        { text: '📰 Новости', callback_data: 'news' },
         { text: '🏠 Меню', callback_data: 'menu' },
       ]],
     });
@@ -457,12 +750,19 @@ async function checkRestart() {
   if (minutes >= now && minutes < now + 5 && !db.restart[date + ':now']) {
     db.restart[date + ':now'] = true;
     changed = true;
-    await broadcast([
+    const needDigest = state.lastDigestDate !== date;
+    if (needDigest) {
+      try { await checkNews(true); } catch {}
+      state.lastDigestDate = date;
+    }
+    const lines = [
       '🔄 <b>Плановый рестарт сервера</b>',
       '<blockquote>Сервер уходит на рестарт — <b>07:00 МСК</b>. Скоро вернёмся.</blockquote>',
-    ].join('\n'), {
+    ];
+    if (needDigest) lines.push('', buildNewsDigest());
+    await broadcast(lines.join('\n'), {
       inline_keyboard: [[
-        { text: '📊 Статус', callback_data: 'status' },
+        { text: '📰 Новости', callback_data: 'news' },
         { text: '🏠 Меню', callback_data: 'menu' },
       ]],
     });
@@ -586,6 +886,9 @@ async function handleCommand(msg) {
     }
   } else if (cmd === '/rules' || cmd === '/rule') {
     await sendRule(chatId, text.split(/\s+/).slice(1).join(' '));
+  } else if (cmd === '/news') {
+    await checkNews(true);
+    await sendHtml(chatId, newsText(), navKeyboard('news'));
   } else if (cmd === '/menu') {
     await sendWelcome(chatId);
   } else {
@@ -668,6 +971,9 @@ async function handleUpdate(update) {
       });
     } else if (data === 'timers') {
       await showTextScreen(chatId, cb.message, timersText(chatId), timersKeyboard(chatId));
+    } else if (data === 'news') {
+      await checkNews(true);
+      await showTextScreen(chatId, cb.message, newsText(), navKeyboard('news'));
     } else if (data === 'rules') {
       await showTextScreen(chatId, cb.message, rulesHintText(), rulesKeyboard());
     } else if (data === 'feedback') {
@@ -903,6 +1209,7 @@ function startBot() {
       commands: [
         { command: 'start', description: 'Главное меню' },
         { command: 'status', description: 'Статус и время до рестарта' },
+        { command: 'news', description: 'Новости и обновления проекта' },
         { command: 'timers', description: 'Активные таймеры' },
         { command: 'rules', description: 'Найти пункт правил: /rules 1.1' },
         { command: 'help', description: 'Помощь и команды' },
@@ -927,8 +1234,10 @@ function startBot() {
     poll();
     checkRestart();
     checkTimers();
+    checkNews();
     setInterval(checkRestart, 15000);
     setInterval(checkTimers, 10000);
+    setInterval(() => { checkNews(); }, NEWS_POLL_MS);
   });
 }
 
@@ -944,4 +1253,13 @@ module.exports = {
   rulesHintText,
   timersText,
   restartInText,
+  newsText,
+  buildNewsDigest,
+  parseTelegramPreview,
+  parseDiscordMessages,
+  stripHtml,
+  isTechNews,
+  newsSafeUrl,
+  checkNews,
+  cleanDiscordText,
 };
