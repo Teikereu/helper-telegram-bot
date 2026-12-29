@@ -142,7 +142,7 @@ function clipPlain(s, max) {
   return clip(String(s == null ? '' : s).replace(/\s+/g, ' '), max);
 }
 
-const BANNER_URL = 'https://raw.githubusercontent.com/Teikereu/helper-telegram-bot/main/banner.png';
+const BANNER_URL = 'https://raw.githubusercontent.com/Teikereu/helper-telegram-bot/main/banner-v2.png';
 const MSK_OFFSET = 3 * 3600 * 1000;
 const MONTHS = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
 
