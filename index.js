@@ -53,6 +53,7 @@ let db = {
   feedback: {},
   restart: {},
   prefs: {},
+  favorites: {},
   news: [],
   newsState: { channels: {}, lastDigestDate: '' },
 };
@@ -83,6 +84,7 @@ function load() {
         feedback: raw.feedback || {},
         restart: raw.restart || {},
         prefs: raw.prefs && typeof raw.prefs === 'object' ? raw.prefs : {},
+        favorites: raw.favorites && typeof raw.favorites === 'object' ? raw.favorites : {},
         news: Array.isArray(raw.news) ? raw.news : [],
         newsState: raw.newsState && typeof raw.newsState === 'object' ? raw.newsState : { channels: {}, lastDigestDate: '' },
       };
@@ -208,25 +210,28 @@ function timerProgress(t, now) {
   return { ratio, pct: Math.round(ratio * 100) };
 }
 
+function brandLine(tag) {
+  return tag ? `◈ <b>HELPER BY TEIKER</b> · <i>${tag}</i>` : '◈ <b>HELPER BY TEIKER</b>';
+}
 function navKeyboard(refreshCallback) {
   return {
     inline_keyboard: [[
-      { text: '🔄 Обновить', callback_data: refreshCallback },
-      { text: '🏠 Меню', callback_data: 'menu' },
+      { text: '↻ Обновить', callback_data: refreshCallback },
+      { text: '◈ Меню', callback_data: 'menu' },
     ]],
   };
 }
 function menuKeyboard() {
-  return { inline_keyboard: [[{ text: '🏠 Меню', callback_data: 'menu' }]] };
+  return { inline_keyboard: [[{ text: '◈ Меню', callback_data: 'menu' }]] };
 }
 function mainMenu(chatId) {
   const count = chatId ? activeTimers(chatId).length : 0;
   return {
     inline_keyboard: [
-      [{ text: '📊 Статус', callback_data: 'status' }, { text: '📰 Новости', callback_data: 'news' }],
-      [{ text: '⏰ До рестарта', callback_data: 'restart' }, { text: count ? `⏳ Таймеры · ${count}` : '⏳ Таймеры', callback_data: 'timers' }],
-      [{ text: '📚 Правила', callback_data: 'rules' }, { text: '✉️ Обратная связь', callback_data: 'feedback' }],
-      [{ text: '⚙️ Настройки', callback_data: 'settings' }, { text: 'ℹ️ Помощь', callback_data: 'help' }],
+      [{ text: '◈ Статус', callback_data: 'status' }, { text: '▸ Новости', callback_data: 'news' }],
+      [{ text: '◷ До рестарта', callback_data: 'restart' }, { text: count ? `⏳ Таймеры · ${count}` : '⏳ Таймеры', callback_data: 'timers' }],
+      [{ text: '◇ Правила', callback_data: 'rules' }, { text: '✉ Обратная связь', callback_data: 'feedback' }],
+      [{ text: '⚙ Настройки', callback_data: 'settings' }, { text: 'ℹ Помощь', callback_data: 'help' }],
     ],
   };
 }
@@ -247,27 +252,36 @@ function getPrefs(chatId) {
     changelog: saved.changelog !== false,
   };
 }
+function prefsSummary(chatId) {
+  const p = getPrefs(chatId);
+  const on = NOTIFY_ORDER.filter((k) => p[k]).length;
+  if (on === NOTIFY_ORDER.length) return 'все';
+  if (!on) return 'выключены';
+  return `${on} из ${NOTIFY_ORDER.length}`;
+}
 function settingsText(chatId) {
   const p = getPrefs(chatId);
+  const mark = (v) => (v ? '◉' : '○');
   return [
-    '⚙️ <b>Настройки уведомлений</b>',
-    '<blockquote>Выбери, какие уведомления бот будет присылать в этот чат. Настройки сохраняются.</blockquote>',
+    brandLine('НАСТРОЙКИ'),
     '',
-    `${p.restart ? '✅' : '❌'} <b>Рестарты</b> — напоминания в 06:50 и 07:00 МСК`,
-    `${p.news ? '✅' : '❌'} <b>Новости</b> — любые новые публикации проекта`,
-    `${p.tech ? '✅' : '❌'} <b>Технические уведомления</b> — ошибки, вылеты, лаги, техработы`,
-    `${p.changelog ? '✅' : '❌'} <b>Changelog</b> — новые сборки и списки изменений`,
+    '<blockquote>Что бот будет присылать в этот чат. Настройки сохраняются.</blockquote>',
     '',
-    '<i>Нажми на категорию, чтобы включить или выключить её.</i>',
+    `${mark(p.restart)} <b>Рестарты</b> — 06:50 и 07:00 МСК`,
+    `${mark(p.news)} <b>Новости</b> — любые новые публикации проекта`,
+    `${mark(p.tech)} <b>Технические уведомления</b> — ошибки, вылеты, техработы`,
+    `${mark(p.changelog)} <b>Changelog</b> — новые сборки с вики`,
+    '',
+    `<i>Включено: ${NOTIFY_ORDER.filter((k) => p[k]).length} из ${NOTIFY_ORDER.length}</i>`,
   ].join('\n');
 }
 function settingsKeyboard(chatId) {
   const p = getPrefs(chatId);
   const rows = NOTIFY_ORDER.map((key) => ([{
-    text: `${NOTIFY_LABELS[key]} · ${p[key] ? '✅' : '❌'}`,
+    text: `${NOTIFY_LABELS[key]} · ${p[key] ? 'ВКЛ' : 'ВЫКЛ'}`,
     callback_data: 'ns:' + key,
   }]));
-  rows.push([{ text: '🏠 Меню', callback_data: 'menu' }]);
+  rows.push([{ text: '◈ Меню', callback_data: 'menu' }]);
   return { inline_keyboard: rows };
 }
 function targetsFor(categories) {
@@ -279,11 +293,74 @@ function targetsFor(categories) {
 }
 function timersKeyboard(chatId) {
   const rows = activeTimers(chatId).slice(0, 8).map((t) => ([{
-    text: '❌ ' + clipPlain(t.title || 'Таймер', 28),
+    text: '✕ ' + clipPlain(t.title || 'Таймер', 28),
     callback_data: 'tc:' + timerKey(t.id),
   }]));
-  rows.push([{ text: '🔄 Обновить', callback_data: 'timers' }, { text: '🏠 Меню', callback_data: 'menu' }]);
+  rows.push([{ text: '↻ Обновить', callback_data: 'timers' }, { text: '◈ Меню', callback_data: 'menu' }]);
   return { inline_keyboard: rows };
+}
+function getFavorites(chatId) {
+  if (!db.favorites || typeof db.favorites !== 'object') db.favorites = {};
+  const list = db.favorites[chatId];
+  return Array.isArray(list) ? list.map(String) : [];
+}
+function isFavorite(chatId, num) {
+  return getFavorites(chatId).includes(String(num));
+}
+function toggleFavorite(chatId, num) {
+  if (!db.favorites || typeof db.favorites !== 'object') db.favorites = {};
+  const key = String(num);
+  const list = getFavorites(chatId);
+  const idx = list.indexOf(key);
+  if (idx >= 0) list.splice(idx, 1);
+  else {
+    list.unshift(key);
+    if (list.length > 20) list.length = 20;
+  }
+  db.favorites[chatId] = list;
+  save();
+  return idx < 0;
+}
+function favoritesText(chatId) {
+  const list = getFavorites(chatId);
+  if (!list.length) {
+    return [
+      brandLine('ИЗБРАННОЕ'),
+      '',
+      '<blockquote>Пока пусто. Открой пункт правил и нажми «☆ В избранное» — он появится здесь.</blockquote>',
+      '',
+      '<i>Найти пункт: <code>/rules 5.1</code></i>',
+    ].join('\n');
+  }
+  return [
+    brandLine('ИЗБРАННОЕ'),
+    '',
+    `<blockquote>Сохранённые пункты: <b>${list.length}</b>. Нажми на нужный кнопкой ниже.</blockquote>`,
+    '',
+    list.map((n) => `☆ <b>${esc(n)}</b>`).join('  ·  '),
+  ].join('\n');
+}
+function favoritesKeyboard(chatId) {
+  const list = getFavorites(chatId).slice(0, 12);
+  const rows = [];
+  for (let i = 0; i < list.length; i += 2) {
+    rows.push(list.slice(i, i + 2).map((num) => ({
+      text: '▸ ' + num,
+      callback_data: 'r:' + num,
+    })));
+  }
+  rows.push([{ text: '◇ Правила', callback_data: 'rules' }, { text: '◈ Меню', callback_data: 'menu' }]);
+  return { inline_keyboard: rows };
+}
+function ruleCardKeyboard(chatId, num) {
+  const numStr = String(num || '');
+  const fav = isFavorite(chatId, numStr);
+  return {
+    inline_keyboard: [
+      [{ text: fav ? '★ В избранном' : '☆ В избранное', callback_data: 'fav:' + numStr }],
+      [{ text: '◇ Правила', callback_data: 'rules' }, { text: '◈ Меню', callback_data: 'menu' }],
+    ],
+  };
 }
 const QUICK_RULES = [
   ['5.1', 'DM'],
@@ -299,26 +376,26 @@ function quickRulesKeyboard() {
   const rows = [];
   for (let i = 0; i < QUICK_RULES.length; i += 2) {
     rows.push(QUICK_RULES.slice(i, i + 2).map(([num, label]) => ({
-      text: `${num} · ${label}`,
+      text: `▸ ${num} · ${label}`,
       callback_data: 'r:' + num,
     })));
   }
-  rows.push([{ text: '🏠 Меню', callback_data: 'menu' }]);
+  rows.push([{ text: '⭐ Избранное', callback_data: 'favorites' }, { text: '◈ Меню', callback_data: 'menu' }]);
   return { inline_keyboard: rows };
 }
 function rulesKeyboard() {
   return {
     inline_keyboard: [[
-      { text: '📚 Правила', callback_data: 'rules' },
-      { text: '🏠 Меню', callback_data: 'menu' },
+      { text: '◇ Правила', callback_data: 'rules' },
+      { text: '◈ Меню', callback_data: 'menu' },
     ]],
   };
 }
 function helpKeyboard() {
   return {
     inline_keyboard: [
-      [{ text: '✉️ Обратная связь', callback_data: 'feedback' }, { text: '📚 Правила', callback_data: 'rules' }],
-      [{ text: '🏠 Меню', callback_data: 'menu' }],
+      [{ text: '✉ Обратная связь', callback_data: 'feedback' }, { text: '★ Избранное', callback_data: 'favorites' }],
+      [{ text: '⚙ Настройки', callback_data: 'settings' }, { text: '◈ Меню', callback_data: 'menu' }],
     ],
   };
 }
@@ -330,61 +407,61 @@ function menuText(chatId, withHeader = true) {
   const lines = [];
   if (withHeader) {
     lines.push(
-      '💜 <b>HELPER BY TEIKER</b>',
+      '◈ <b>HELPER BY TEIKER</b>',
       '<i>Твой помощник на проекте «Россия Онлайн»</i>',
       '',
-      '<blockquote>Слежу за сервером 24/7 и присылаю важное прямо в Telegram.</blockquote>',
+      '<blockquote>Слежу за сервером 24/7 — рестарты, новости, правила и таймеры в одном месте.</blockquote>',
       '',
     );
   }
   if (owner) lines.push('👑 <b>Ты — владелец бота</b>');
   lines.push(
-    linked ? '✅ <b>Приложение подключено</b>' : '🔗 <b>Приложение не подключено</b>',
-    `🟢 Онлайн · до рестарта <b>${esc(restartInText())}</b>`,
-    `⏳ Твоих активных таймеров: <b>${count}</b>`,
+    linked ? '🟢 <b>Приложение подключено</b>' : '🔗 <b>Приложение не подключено</b>',
+    `⏳ До рестарта: <b>${esc(restartInText())}</b>`,
+    `⏱ Таймеры: <b>${count}</b>  ·  ⚙ Уведомления: <b>${esc(prefsSummary(chatId))}</b>`,
     '',
-    '<b>Что я умею</b>',
-    '⏰ Предупреждаю о рестарте в <b>07:00 МСК</b>',
-    '📰 Слежу за новостями и техническими уведомлениями',
-    '⏳ Ставлю таймеры и напоминания: /remind 30m текст',
-    '📚 Помогаю найти пункт правил',
-    '✉️ Передаю сообщения владельцу',
-    '⚙️ В «Настройках» можно выбрать, какие уведомления получать',
+    '<b>РАЗДЕЛЫ</b>',
+    '▸ Новости проекта и техуведомления',
+    '▸ Правила и быстрый поиск',
+    '▸ Напоминания: <code>/remind 30m текст</code>',
+    '▸ Связь с владельцем',
   );
   if (!linked) lines.push('', '<i>Подключение: Helper by Teiker → Настройки → Telegram</i>');
-  if (!withHeader) lines.push('', '<i>Выбери действие кнопками ниже.</i>');
+  if (!withHeader) lines.push('', '<i>Выбери раздел кнопками ниже.</i>');
   return lines.join('\n');
 }
 function linkedText() {
   return [
-    '✅ <b>Telegram подключён</b>',
-    '<blockquote>Helper by Teiker теперь на связи — уведомления будут приходить сюда.</blockquote>',
+    brandLine('ПОДКЛЮЧЕНО'),
     '',
-    '<b>Что будет приходить</b>',
-    '⏰ Рестарты сервера · 06:50 и 07:00 МСК',
-    '📰 Что нового добавили и новости проекта',
-    '⚠️ Технические уведомления разработчиков',
-    '⏳ Завершение таймеров наказаний и колеса',
+    '<blockquote>Telegram подключён к Helper by Teiker — уведомления теперь приходят сюда.</blockquote>',
+    '',
+    '<b>ЧТО БУДЕТ ПРИХОДИТЬ</b>',
+    '⏰ Рестарты · 06:50 и 07:00 МСК',
+    '📰 Новости и дайджест «Что нового»',
+    '⚠️ Технические уведомления',
+    '⏳ Завершение таймеров',
     '✉️ Ответы на обращения',
     '',
-    '<i>Управление — кнопками ниже.</i>',
+    '<i>Настроить категории можно в ⚙ Настройках.</i>',
   ].join('\n');
 }
 function statusText(chatId) {
   const now = Date.now();
   return [
-    '📊 <b>Статус · Helper by Teiker</b>',
-    '<blockquote>Сервис работает в штатном режиме.</blockquote>',
+    brandLine('СТАТУС'),
     '',
-    '🟢 <b>Бот онлайн</b>',
-    `🕒 Сейчас: <b>${esc(fmtShort(now))}</b>`,
+    '🟢 <b>Система в норме</b>',
+    `<blockquote>Сейчас: <b>${esc(fmtShort(now))}</b>\nБот работает 24/7 без перебоев</blockquote>`,
     '',
-    '<b>Рестарт сервера</b>',
-    '🕖 Ежедневно в <b>07:00 МСК</b>',
-    `⏳ До следующего: <b>${esc(restartInText())}</b>`,
+    '<b>РЕСТАРТ СЕРВЕРА</b>',
+    '06:50 — предупреждение',
+    '07:00 — плановый рестарт',
+    `⏳ Осталось: <b>${esc(restartInText())}</b>`,
     '',
-    '<b>Активность</b>',
-    `⏳ Твоих таймеров: <b>${activeTimers(chatId).length}</b>`,
+    '<b>ТВОИ ДАННЫЕ</b>',
+    `⏳ Таймеры: <b>${activeTimers(chatId).length}</b>`,
+    `⚙ Уведомления: <b>${esc(prefsSummary(chatId))}</b>`,
     `📱 Подключено чатов: <b>${connectedChats()}</b>`,
   ].join('\n');
 }
@@ -395,77 +472,86 @@ function restartText() {
   const ratio = Math.min(1, Math.max(0, (now - prev) / (target - prev)));
   const withYear = mskParts(target).y !== mskParts(now).y;
   return [
-    '⏰ <b>До рестарта сервера</b>',
-    '<blockquote>Плановый рестарт — каждый день в <b>07:00 МСК</b>.</blockquote>',
+    brandLine('РЕСТАРТ'),
     '',
-    '🗓 <b>Ближайший рестарт</b>',
-    `${esc(fmtDate(target, withYear))}, <b>07:00 МСК</b>`,
+    '⏰ <b>Плановый рестарт сервера</b>',
+    `🗓 <b>${esc(fmtDate(target, withYear))}, 07:00 МСК</b>`,
     `⏳ Через <b>${esc(fmtDuration(target - now))}</b>`,
     '',
     `<code>${bar(ratio, 14)}</code>  <b>${Math.round(ratio * 100)}%</b>`,
     '',
-    '<i>Напоминания придут в 06:50 и 07:00 МСК.</i>',
+    '<blockquote>06:50 — предупреждение и дайджест «Что нового»\n07:00 — сообщение о рестарте</blockquote>',
   ].join('\n');
 }
 function helpText() {
   return [
-    'ℹ️ <b>Помощь · Helper by Teiker</b>',
-    '<blockquote>Всё, что нужно знать о боте.</blockquote>',
+    brandLine('ПОМОЩЬ'),
     '',
-    '<b>Команды</b>',
+    '<blockquote>Команды и фишки Helper by Teiker.</blockquote>',
+    '',
+    '<b>КОМАНДЫ</b>',
     '<code>/start</code> — главное меню',
-    '<code>/status</code> — статус и время до рестарта',
-    '<code>/news</code> — новости и обновления проекта',
-    '<code>/settings</code> — выбрать, какие уведомления получать',
-    '<code>/timers</code> — активные таймеры',
-    '<code>/remind 30m текст</code> — поставить таймер-напоминание',
-    '<code>/cancel ID</code> — отменить таймер',
+    '<code>/status</code> — статус и рестарт',
+    '<code>/news</code> — новости-карусель',
     '<code>/rules 1.1</code> — найти пункт правил',
-    '<code>/id</code> — твой chat ID',
+    '<code>/fav</code> — избранные пункты',
+    '<code>/settings</code> — настроить уведомления',
+    '<code>/timers</code> — активные таймеры',
+    '<code>/remind 30m текст</code> — напоминание',
+    '<code>/cancel ID</code> — отменить таймер',
+    '<code>/id</code> — chat ID',
     '',
-    '<b>Обратная связь</b>',
-    '✉️ Просто напиши сообщение сюда — оно уйдёт владельцу. Ответ придёт реплаем.',
+    '<b>ФИШКИ</b>',
+    '★ Сохраняй любимые пункты в избранное',
+    '▸ Листай новости кнопками «Назад / Вперёд»',
+    '⚙ Выбирай, какие уведомления получать',
     '',
-    '<b>Подключение приложения</b>',
-    'Открой Helper by Teiker → Настройки → Telegram → «Подключить Telegram».',
+    '<b>СВЯЗЬ</b>',
+    '✉ Любое сообщение сюда — владельцу. Ответ придёт реплаем.',
+    '',
+    '<b>ПРИЛОЖЕНИЕ</b>',
+    'Helper by Teiker → Настройки → Telegram.',
   ].join('\n');
 }
 function feedbackText(chatId) {
   if (chatId === db.ownerChatId) {
     return [
-      '✉️ <b>Обратная связь</b>',
+      brandLine('ОБРАТНАЯ СВЯЗЬ'),
+      '',
       '<blockquote>Ты владелец бота. Сообщения пользователей приходят сюда — ответь на них реплаем, и ответ уйдёт автору.</blockquote>',
     ].join('\n');
   }
   return [
-    '✉️ <b>Обратная связь</b>',
+    brandLine('ОБРАТНАЯ СВЯЗЬ'),
+    '',
     '<blockquote>Напиши сообщение прямо в этот чат — я передам его владельцу. Ответ придёт сюда реплаем.</blockquote>',
     '',
-    '<b>Что можно написать</b>',
-    '• идею или пожелание',
-    '• баг в приложении или боте',
-    '• вопрос по работе Helper by Teiker',
+    '<b>ЧТО МОЖНО НАПИСАТЬ</b>',
+    '▸ идею или пожелание',
+    '▸ баг в приложении или боте',
+    '▸ вопрос по работе Helper by Teiker',
   ].join('\n');
 }
 function rulesHintText() {
   return [
-    '📚 <b>Правила проекта</b>',
-    '<blockquote>Выбери частый пункт кнопкой ниже или введи номер/название вручную.</blockquote>',
+    brandLine('ПРАВИЛА'),
     '',
-    '<b>Поиск вручную</b>',
-    '• по номеру: <code>/rules 1.1</code>',
-    '• по названию: <code>/rules оскорбление</code>',
+    '<blockquote>Быстрый доступ к частым пунктам. Полный поиск — вручную.</blockquote>',
+    '',
+    '<code>/rules 1.1</code>  ·  <code>/rules оскорбление</code>',
+    '<i>★ Понравившийся пункт можно сохранить в избранное.</i>',
   ].join('\n');
 }
 function timersText(chatId) {
   const my = activeTimers(chatId);
   if (!my.length) {
     return [
-      '⏳ <b>Активные таймеры</b>',
-      '<blockquote>Сейчас таймеров нет — можно не переживать.</blockquote>',
+      brandLine('ТАЙМЕРЫ'),
       '',
-      'Запусти таймер в <b>Helper by Teiker</b> или поставь напоминание прямо здесь:',
+      '<blockquote>Сейчас таймеров нет. Поставь напоминание прямо здесь:</blockquote>',
+      '',
       '<code>/remind 30m Название</code>',
+      '<code>/remind 1h30m Колесо удачи</code>',
     ].join('\n');
   }
   const now = Date.now();
@@ -473,7 +559,7 @@ function timersText(chatId) {
   const blocks = shown.map((t, i) => {
     const pr = timerProgress(t, now);
     const lines = [
-      `<b>${i + 1}. ${esc(clip(t.title || 'Таймер', 120))}</b>`,
+      `<b>${pad2(i + 1)} · ${esc(clip(t.title || 'Таймер', 120))}</b>`,
       `🕒 До <b>${esc(fmtShort(t.endAt))}</b> · осталось <b>${esc(fmtDuration(t.endAt - now))}</b>`,
     ];
     if (pr) lines.push(`<code>${bar(pr.ratio, 10)}</code>  <b>${pr.pct}%</b>`);
@@ -481,7 +567,8 @@ function timersText(chatId) {
     return lines.join('\n');
   });
   const parts = [
-    '⏳ <b>Активные таймеры</b>',
+    brandLine('ТАЙМЕРЫ'),
+    '',
     `<blockquote>Уведомлю, когда время выйдет · всего: <b>${my.length}</b></blockquote>`,
     '',
     blocks.join('\n\n'),
@@ -878,6 +965,43 @@ function newsText() {
   }
   return lines.join('\n');
 }
+function newsScreen(chatId, idx = 0) {
+  const items = recentNews(8);
+  if (!items.length) {
+    return {
+      text: [
+        brandLine('НОВОСТИ'),
+        '',
+        '<blockquote>Свежих публикаций пока нет — я слежу за официальными каналами проекта.</blockquote>',
+        '',
+        '<i>Загляни позже или обнови экран.</i>',
+      ].join('\n'),
+      keyboard: navKeyboard('news'),
+    };
+  }
+  const total = items.length;
+  const i = ((Number(idx) || 0) % total + total) % total;
+  const item = items[i];
+  const src = newsSourceLabel(item);
+  const lines = [
+    brandLine('НОВОСТИ'),
+    '',
+    `<blockquote><b>Публикация ${i + 1} из ${total}</b> · ${src}\n${esc(fmtShort(item.publishedAt))}</blockquote>`,
+    '',
+  ];
+  if (item.title) lines.push(`<b>${esc(clip(item.title, 120))}</b>`, '');
+  lines.push(`<blockquote>${esc(clip(item.text || '', 2800))}</blockquote>`);
+  const url = newsSafeUrl(item.url);
+  const rows = [];
+  if (url) rows.push([{ text: '🔗 Открыть публикацию', url }]);
+  rows.push([
+    { text: '‹ Назад', callback_data: 'nw:' + ((i - 1 + total) % total) },
+    { text: `${i + 1} / ${total}`, callback_data: 'noop' },
+    { text: 'Вперёд ›', callback_data: 'nw:' + ((i + 1) % total) },
+  ]);
+  rows.push([{ text: '◈ Меню', callback_data: 'menu' }]);
+  return { text: lines.join('\n'), keyboard: { inline_keyboard: rows } };
+}
 function buildNewsDigest(now = Date.now(), prefs = null) {
   let items = uniqueNews((db.news || [])
     .filter((n) => n.publishedAt >= now - 24 * 3600 * 1000 && n.publishedAt <= now + 120000)
@@ -894,24 +1018,22 @@ function buildNewsDigest(now = Date.now(), prefs = null) {
 async function sendNewsCard(chatId, item, style) {
   const url = newsSafeUrl(item.url);
   const src = newsSourceLabel(item);
-  let header;
+  let tag;
   let subtitle;
   if (style === 'tech') {
     const isWiki = item.source === 'wiki';
-    header = isWiki
-      ? '🛠 <b>Технические изменения · Россия Онлайн</b>'
-      : '⚠️ <b>Техническое уведомление · Россия Онлайн</b>';
+    tag = isWiki ? 'ТЕХНИЧЕСКИЕ ИЗМЕНЕНИЯ' : 'ТЕХУВЕДОМЛЕНИЕ';
     subtitle = isWiki
       ? '<blockquote>Официальный changelog проекта: исправления и технические правки.</blockquote>'
       : '<blockquote>Разработчики сообщают о технической проблеме или работах.</blockquote>';
   } else if (style === 'changelog') {
-    header = '📋 <b>Новая сборка · Россия Онлайн</b>';
+    tag = 'CHANGELOG';
     subtitle = '<blockquote>Официальный changelog проекта: список изменений новой сборки.</blockquote>';
   } else {
-    header = '📰 <b>Новости · Россия Онлайн</b>';
+    tag = 'НОВОСТИ';
     subtitle = '<blockquote>Новая публикация из официальных каналов проекта.</blockquote>';
   }
-  const lines = [header, subtitle, ''];
+  const lines = [brandLine(tag), subtitle, ''];
   if (item.title) lines.push(`<b>${esc(clip(item.title, 100))}</b>`, '');
   lines.push(
     `<blockquote>${esc(clip(item.text || '', style === 'tech' ? 1200 : 3000))}</blockquote>`,
@@ -1064,6 +1186,8 @@ async function checkRestart() {
     try { await checkNews(true); } catch {}
     state.lastDigestDate = date;
     const header = [
+      brandLine('РЕСТАРТ'),
+      '',
       '⏰ <b>Рестарт через 10 минут</b>',
       '<blockquote>Плановый рестарт сервера начнётся в <b>07:00 МСК</b>. Успей завершить игровые дела.</blockquote>',
     ];
@@ -1083,6 +1207,8 @@ async function checkRestart() {
       state.lastDigestDate = date;
     }
     const header = [
+      brandLine('РЕСТАРТ'),
+      '',
       '🔄 <b>Плановый рестарт сервера</b>',
       '<blockquote>Сервер уходит на рестарт — <b>07:00 МСК</b>. Скоро вернёмся.</blockquote>',
     ];
@@ -1111,11 +1237,11 @@ async function checkTimers() {
       await tg('sendMessage', {
         chat_id: t.chatId,
         parse_mode: 'HTML',
-        text: `⏳ <b>Таймер завершён</b>\n<blockquote><b>${title}</b>\nВремя вышло.</blockquote>`,
+        text: `${brandLine('ТАЙМЕР ЗАВЕРШЁН')}\n\n⏳ <b>Время вышло</b>\n<blockquote><b>${title}</b></blockquote>`,
         reply_markup: {
           inline_keyboard: [[
-            { text: '⏳ Мои таймеры', callback_data: 'timers' },
-            { text: '🏠 Меню', callback_data: 'menu' },
+            { text: '⏳ Таймеры', callback_data: 'timers' },
+            { text: '◈ Меню', callback_data: 'menu' },
           ]],
         },
       });
@@ -1162,24 +1288,31 @@ async function sendRule(chatId, query) {
   const items = findRules(q);
   if (!items.length) {
     await sendHtml(chatId, [
+      brandLine('ПРАВИЛА'),
+      '',
       '🔍 <b>Пункт не найден</b>',
       `<blockquote>По запросу «<b>${esc(clip(q, 80))}</b>» ничего не нашлось.</blockquote>`,
       '',
-      '<b>Как искать</b>',
-      '• по номеру: <code>/rules 1.1</code>',
-      '• по названию: <code>/rules оскорбление</code>',
+      '<b>КАК ИСКАТЬ</b>',
+      '▸ по номеру: <code>/rules 1.1</code>',
+      '▸ по названию: <code>/rules оскорбление</code>',
     ].join('\n'), rulesKeyboard());
     return;
   }
   for (const it of items) {
+    const num = String(it.num || '');
     const lines = [
-      `📚 <b>${esc(clip(it.doc || 'Правила', 100))}</b>`,
-      `🔹 <b>Пункт ${esc(clip(String(it.num || ''), 30))}</b>${it.name ? '\n<i>' + esc(clip(it.name, 160)) + '</i>' : ''}`,
+      brandLine('ПРАВИЛА'),
+      '',
+      `<b>Пункт ${esc(clip(num, 30))}</b>${it.name ? '\n<i>' + esc(clip(it.name, 160)) + '</i>' : ''}`,
+      `<i>${esc(clip(it.doc || 'Правила', 100))}</i>`,
       '',
       `<blockquote>${esc(clip(it.text || '', 2800))}</blockquote>`,
     ];
-    if (it.penalty) lines.push('', `⚠️ <b>Наказание:</b> ${esc(clip(String(it.penalty), 700))}`);
-    await sendHtml(chatId, lines.join('\n'), rulesKeyboard());
+    if (it.penalty) {
+      lines.push('', '⚠️ <b>НАКАЗАНИЕ</b>', `<blockquote>${esc(clip(String(it.penalty), 700))}</blockquote>`);
+    }
+    await sendHtml(chatId, lines.join('\n'), ruleCardKeyboard(chatId, num));
   }
 }
 
@@ -1202,11 +1335,12 @@ function parseDurationToken(token) {
 }
 function reminderUsageText() {
   return [
-    '⏳ <b>Как поставить таймер</b>',
+    brandLine('ТАЙМЕР'),
+    '',
     '<blockquote>Напиши команду с длительностью и названием:\n<code>/remind 30m Деморган</code>\n<code>/remind 1h30m Колесо удачи</code></blockquote>',
     '',
     'Поддерживаются <code>m</code> (минуты), <code>h</code> (часы) и <code>d</code> (дни).',
-    'Активные таймеры и кнопки отмены — в разделе <b>«Таймеры»</b>.',
+    'Активные таймеры и кнопки отмены — в разделе <b>⏳ Таймеры</b>.',
   ].join('\n');
 }
 async function handleReminderCommand(chatId, text) {
@@ -1232,7 +1366,8 @@ async function handleReminderCommand(chatId, text) {
   db.timers.push({ id, chatId, title, endAt, notified: false, createdAt });
   save();
   await sendHtml(chatId, [
-    '⏳ <b>Таймер установлен</b>',
+    brandLine('ТАЙМЕР УСТАНОВЛЕН'),
+    '',
     `<blockquote><b>${esc(title)}</b>\n⏰ ${esc(fmtShort(endAt))} · через ${esc(fmtDuration(endAt - Date.now()))}</blockquote>`,
     '',
     `<i>ID:</i> <code>${esc(id)}</code>`,
@@ -1244,7 +1379,7 @@ async function handleCommand(msg) {
   const text = String(msg.text || '').trim();
   const cmd = text.split(/\s+/)[0].toLowerCase();
   if (cmd === '/id') {
-    await sendHtml(chatId, `🆔 <b>Твой chat ID</b>\n<blockquote>Нажми на число, чтобы скопировать:\n<code>${chatId}</code></blockquote>`, menuKeyboard());
+    await sendHtml(chatId, `${brandLine('CHAT ID')}\n\n<blockquote>Твой ID для <code>ADMIN_CHAT_ID</code>:\n<code>${chatId}</code></blockquote>`, menuKeyboard());
   } else if (cmd === '/help') {
     await sendHtml(chatId, helpText(), helpKeyboard());
   } else if (cmd === '/status') {
@@ -1268,11 +1403,14 @@ async function handleCommand(msg) {
     }
   } else if (cmd === '/rules' || cmd === '/rule') {
     await sendRule(chatId, text.split(/\s+/).slice(1).join(' '));
+  } else if (cmd === '/fav' || cmd === '/favorites') {
+    await sendHtml(chatId, favoritesText(chatId), favoritesKeyboard(chatId));
   } else if (cmd === '/remind' || cmd === '/timer' || cmd === '/addtimer') {
     await handleReminderCommand(chatId, text);
   } else if (cmd === '/news') {
     await checkNews(true);
-    await sendHtml(chatId, newsText(), navKeyboard('news'));
+    const s = newsScreen(chatId, 0);
+    await sendHtml(chatId, s.text, s.keyboard);
   } else if (cmd === '/settings' || cmd === '/notifications') {
     await sendHtml(chatId, settingsText(chatId), settingsKeyboard(chatId));
   } else if (cmd === '/menu') {
@@ -1359,21 +1497,47 @@ async function handleUpdate(update) {
       await showTextScreen(chatId, cb.message, settingsText(chatId), settingsKeyboard(chatId));
       return;
     }
+    if (data.startsWith('fav:')) {
+      const num = data.slice(4);
+      if (!num) {
+        await tg('answerCallbackQuery', { callback_query_id: cb.id, text: 'Не удалось сохранить пункт', show_alert: true });
+        return;
+      }
+      const added = toggleFavorite(chatId, num);
+      await tg('answerCallbackQuery', {
+        callback_query_id: cb.id,
+        text: added ? `★ Пункт ${clipPlain(num, 24)} в избранном` : `Пункт ${clipPlain(num, 24)} убран из избранного`,
+      });
+      await tg('editMessageReplyMarkup', {
+        chat_id: chatId,
+        message_id: cb.message.message_id,
+        reply_markup: ruleCardKeyboard(chatId, num),
+      });
+      return;
+    }
     await tg('answerCallbackQuery', { callback_query_id: cb.id });
-    if (data === 'status') {
+    if (data === 'noop') {
+      return;
+    } else if (data === 'status') {
       await showTextScreen(chatId, cb.message, statusText(chatId), navKeyboard('status'));
     } else if (data === 'restart') {
       await showTextScreen(chatId, cb.message, restartText(), {
         inline_keyboard: [[
-          { text: '📊 Статус', callback_data: 'status' },
-          { text: '🏠 Меню', callback_data: 'menu' },
+          { text: '◈ Статус', callback_data: 'status' },
+          { text: '◈ Меню', callback_data: 'menu' },
         ]],
       });
     } else if (data === 'timers') {
       await showTextScreen(chatId, cb.message, timersText(chatId), timersKeyboard(chatId));
     } else if (data === 'news') {
       await checkNews(true);
-      await showTextScreen(chatId, cb.message, newsText(), navKeyboard('news'));
+      const s = newsScreen(chatId, 0);
+      await showTextScreen(chatId, cb.message, s.text, s.keyboard);
+    } else if (data.startsWith('nw:')) {
+      const s = newsScreen(chatId, Number(data.slice(3)) || 0);
+      await showTextScreen(chatId, cb.message, s.text, s.keyboard);
+    } else if (data === 'favorites') {
+      await showTextScreen(chatId, cb.message, favoritesText(chatId), favoritesKeyboard(chatId));
     } else if (data.startsWith('r:')) {
       await sendRule(chatId, data.slice(2));
     } else if (data === 'rules') {
@@ -1626,23 +1790,26 @@ function startBot() {
         { command: 'timers', description: 'Активные таймеры' },
         { command: 'remind', description: 'Напоминание: /remind 30m текст' },
         { command: 'rules', description: 'Найти пункт правил: /rules 1.1' },
+        { command: 'fav', description: 'Избранные пункты правил' },
         { command: 'settings', description: 'Выбрать уведомления' },
         { command: 'help', description: 'Помощь и команды' },
         { command: 'id', description: 'Узнать свой chat ID' },
       ],
     });
+    tg('setChatMenuButton', { menu_button: { type: 'commands' } });
     tg('setMyShortDescription', {
-      short_description: '💜 Helper by Teiker — рестарты, таймеры и правила «Россия Онлайн»',
+      short_description: '◈ Helper by Teiker — рестарты, новости, правила и таймеры «Россия Онлайн»',
     });
     tg('setMyDescription', {
       description: [
-        '💜 Helper by Teiker — твой помощник на проекте «Россия Онлайн».',
+        '◈ Helper by Teiker — твой помощник на проекте «Россия Онлайн».',
         '',
-        '⏰ Предупреждаю о плановом рестарте в 07:00 МСК.',
-        '⏳ Напоминаю о завершении таймеров наказаний и колеса удачи.',
-        '⏱ Можно ставить свои напоминания: /remind 30m текст.',
-        '📚 Помогаю найти пункт правил.',
-        '✉️ Передаю обращения владельцу.',
+        '⏰ Предупреждаю о плановом рестарте в 07:00 МСК и присылаю дайджест новостей.',
+        '📰 Слежу за новостями и официальным changelog проекта.',
+        '⚠️ Сообщаю о технических ошибках и работах.',
+        '📚 Помогаю найти правила, сохраняю избранные пункты.',
+        '⏳ Ставлю таймеры и напоминания: /remind 30m текст.',
+        '⚙ В /settings можно выбрать, какие уведомления получать.',
         '',
         'Открой меню командой /start.',
       ].join('\n'),
@@ -1689,5 +1856,14 @@ module.exports = {
   itemCategories,
   settingsText,
   sendNewsItem,
+  newsScreen,
+  favoritesText,
+  favoritesKeyboard,
+  quickRulesKeyboard,
+  ruleCardKeyboard,
+  getFavorites,
+  toggleFavorite,
+  isFavorite,
+  mainMenu,
   DATA_FILE,
 };
