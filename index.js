@@ -52,6 +52,7 @@ let db = {
   timers: [],
   feedback: {},
   restart: {},
+  prefs: {},
   news: [],
   newsState: { channels: {}, lastDigestDate: '' },
 };
@@ -81,6 +82,7 @@ function load() {
         timers: Array.isArray(raw.timers) ? raw.timers : [],
         feedback: raw.feedback || {},
         restart: raw.restart || {},
+        prefs: raw.prefs && typeof raw.prefs === 'object' ? raw.prefs : {},
         news: Array.isArray(raw.news) ? raw.news : [],
         newsState: raw.newsState && typeof raw.newsState === 'object' ? raw.newsState : { channels: {}, lastDigestDate: '' },
       };
@@ -224,9 +226,56 @@ function mainMenu(chatId) {
       [{ text: '📊 Статус', callback_data: 'status' }, { text: '📰 Новости', callback_data: 'news' }],
       [{ text: '⏰ До рестарта', callback_data: 'restart' }, { text: count ? `⏳ Таймеры · ${count}` : '⏳ Таймеры', callback_data: 'timers' }],
       [{ text: '📚 Правила', callback_data: 'rules' }, { text: '✉️ Обратная связь', callback_data: 'feedback' }],
-      [{ text: 'ℹ️ Помощь', callback_data: 'help' }],
+      [{ text: '⚙️ Настройки', callback_data: 'settings' }, { text: 'ℹ️ Помощь', callback_data: 'help' }],
     ],
   };
+}
+const NOTIFY_LABELS = {
+  restart: '⏰ Рестарты',
+  news: '📰 Новости',
+  tech: '🛠 Технические уведомления',
+  changelog: '📋 Changelog',
+};
+const NOTIFY_ORDER = ['restart', 'news', 'tech', 'changelog'];
+function getPrefs(chatId) {
+  if (!db.prefs || typeof db.prefs !== 'object') db.prefs = {};
+  const saved = db.prefs[chatId] || {};
+  return {
+    restart: saved.restart !== false,
+    news: saved.news !== false,
+    tech: saved.tech !== false,
+    changelog: saved.changelog !== false,
+  };
+}
+function settingsText(chatId) {
+  const p = getPrefs(chatId);
+  return [
+    '⚙️ <b>Настройки уведомлений</b>',
+    '<blockquote>Выбери, какие уведомления бот будет присылать в этот чат. Настройки сохраняются.</blockquote>',
+    '',
+    `${p.restart ? '✅' : '❌'} <b>Рестарты</b> — напоминания в 06:50 и 07:00 МСК`,
+    `${p.news ? '✅' : '❌'} <b>Новости</b> — любые новые публикации проекта`,
+    `${p.tech ? '✅' : '❌'} <b>Технические уведомления</b> — ошибки, вылеты, лаги, техработы`,
+    `${p.changelog ? '✅' : '❌'} <b>Changelog</b> — новые сборки и списки изменений`,
+    '',
+    '<i>Нажми на категорию, чтобы включить или выключить её.</i>',
+  ].join('\n');
+}
+function settingsKeyboard(chatId) {
+  const p = getPrefs(chatId);
+  const rows = NOTIFY_ORDER.map((key) => ([{
+    text: `${NOTIFY_LABELS[key]} · ${p[key] ? '✅' : '❌'}`,
+    callback_data: 'ns:' + key,
+  }]));
+  rows.push([{ text: '🏠 Меню', callback_data: 'menu' }]);
+  return { inline_keyboard: rows };
+}
+function targetsFor(categories) {
+  const cats = Array.isArray(categories) ? categories : [categories];
+  return allTargets().filter((chatId) => {
+    const p = getPrefs(chatId);
+    return cats.some((c) => p[c] !== false);
+  });
 }
 function timersKeyboard(chatId) {
   const rows = activeTimers(chatId).slice(0, 8).map((t) => ([{
@@ -300,6 +349,7 @@ function menuText(chatId, withHeader = true) {
     '⏳ Ставлю таймеры и напоминания: /remind 30m текст',
     '📚 Помогаю найти пункт правил',
     '✉️ Передаю сообщения владельцу',
+    '⚙️ В «Настройках» можно выбрать, какие уведомления получать',
   );
   if (!linked) lines.push('', '<i>Подключение: Helper by Teiker → Настройки → Telegram</i>');
   if (!withHeader) lines.push('', '<i>Выбери действие кнопками ниже.</i>');
@@ -366,6 +416,7 @@ function helpText() {
     '<code>/start</code> — главное меню',
     '<code>/status</code> — статус и время до рестарта',
     '<code>/news</code> — новости и обновления проекта',
+    '<code>/settings</code> — выбрать, какие уведомления получать',
     '<code>/timers</code> — активные таймеры',
     '<code>/remind 30m текст</code> — поставить таймер-напоминание',
     '<code>/cancel ID</code> — отменить таймер',
@@ -763,6 +814,18 @@ function isTechNewsItem(item) {
   const text = item.title ? `${item.title}\n${item.text || ''}` : (item.text || '');
   return isTechNews(text);
 }
+function deriveCategories(item) {
+  if (!item) return [];
+  const cats = [];
+  if (item.source === 'wiki') cats.push('changelog');
+  if (isTechNewsItem(item)) cats.push('tech');
+  if (!cats.length) cats.push('news');
+  return cats;
+}
+function itemCategories(item) {
+  if (item && Array.isArray(item.categories) && item.categories.length) return item.categories;
+  return deriveCategories(item);
+}
 function newsSafeUrl(url) {
   const u = String(url || '');
   return /^https:\/\/(t\.me|telegram\.me|discord\.com)\//i.test(u) ? u : '';
@@ -815,38 +878,70 @@ function newsText() {
   }
   return lines.join('\n');
 }
-function buildNewsDigest(now = Date.now()) {
-  const items = uniqueNews((db.news || [])
+function buildNewsDigest(now = Date.now(), prefs = null) {
+  let items = uniqueNews((db.news || [])
     .filter((n) => n.publishedAt >= now - 24 * 3600 * 1000 && n.publishedAt <= now + 120000)
-    .sort((a, b) => b.publishedAt - a.publishedAt)).slice(0, 5);
+    .sort((a, b) => b.publishedAt - a.publishedAt));
+  if (prefs) items = items.filter((n) => itemCategories(n).some((c) => prefs[c] !== false));
+  items = items.slice(0, 5);
   if (!items.length) {
-    return ['<b>📰 Что нового</b>', '<i>За последние 24 часа новых публикаций не было.</i>'].join('\n');
+    return ['<b>📰 Что нового</b>', '<i>За последние 24 часа новых публикаций по выбранным темам не было.</i>'].join('\n');
   }
   const lines = ['<b>📰 Что нового к рестарту</b>'];
   for (const n of items) lines.push(`• ${newsLink(n, 105)}`);
   return lines.join('\n');
 }
-async function sendTechAlert(item) {
+async function sendNewsCard(chatId, item, style) {
   const url = newsSafeUrl(item.url);
   const src = newsSourceLabel(item);
-  const isWiki = item.source === 'wiki';
-  const lines = [
-    isWiki ? '🛠 <b>Технические изменения · Россия Онлайн</b>' : '⚠️ <b>Техническое уведомление · Россия Онлайн</b>',
-    isWiki
+  let header;
+  let subtitle;
+  if (style === 'tech') {
+    const isWiki = item.source === 'wiki';
+    header = isWiki
+      ? '🛠 <b>Технические изменения · Россия Онлайн</b>'
+      : '⚠️ <b>Техническое уведомление · Россия Онлайн</b>';
+    subtitle = isWiki
       ? '<blockquote>Официальный changelog проекта: исправления и технические правки.</blockquote>'
-      : '<blockquote>Разработчики сообщают о технической проблеме или работах.</blockquote>',
-    '',
-  ];
+      : '<blockquote>Разработчики сообщают о технической проблеме или работах.</blockquote>';
+  } else if (style === 'changelog') {
+    header = '📋 <b>Новая сборка · Россия Онлайн</b>';
+    subtitle = '<blockquote>Официальный changelog проекта: список изменений новой сборки.</blockquote>';
+  } else {
+    header = '📰 <b>Новости · Россия Онлайн</b>';
+    subtitle = '<blockquote>Новая публикация из официальных каналов проекта.</blockquote>';
+  }
+  const lines = [header, subtitle, ''];
   if (item.title) lines.push(`<b>${esc(clip(item.title, 100))}</b>`, '');
   lines.push(
-    `<blockquote>${esc(clip(item.text || '', 1200))}</blockquote>`,
+    `<blockquote>${esc(clip(item.text || '', style === 'tech' ? 1200 : 3000))}</blockquote>`,
     '',
     `<i>Источник: ${src} · ${esc(fmtShort(item.publishedAt))}</i>`,
   );
   const keyboard = url
     ? { inline_keyboard: [[{ text: '🔗 Открыть публикацию', url }, { text: '🏠 Меню', callback_data: 'menu' }]] }
     : menuKeyboard();
-  await broadcast(lines.join('\n'), keyboard);
+  return tg('sendMessage', {
+    chat_id: chatId,
+    text: lines.join('\n'),
+    parse_mode: 'HTML',
+    reply_markup: keyboard,
+  });
+}
+async function sendNewsItem(item) {
+  const cats = itemCategories(item);
+  let sent = 0;
+  for (const chatId of allTargets()) {
+    const prefs = getPrefs(chatId);
+    const allowed = cats.filter((c) => prefs[c] !== false);
+    if (!allowed.length) continue;
+    let style = 'news';
+    if (cats.includes('tech') && allowed.includes('tech')) style = 'tech';
+    else if (cats.includes('changelog') && allowed.includes('changelog')) style = 'changelog';
+    const r = await sendNewsCard(chatId, item, style);
+    if (r && r.ok) sent++;
+  }
+  return sent;
 }
 let newsPollBusy = false;
 let lastNewsPollAt = 0;
@@ -873,6 +968,7 @@ async function checkNews(force = false) {
         known.add(item.key);
         item.fetchedAt = Date.now();
         item.alerted = first;
+        item.categories = deriveCategories(item);
         db.news.push(item);
         fresh.push(item);
         changed = true;
@@ -881,9 +977,9 @@ async function checkNews(force = false) {
         db.news = db.news.sort((a, b) => b.publishedAt - a.publishedAt).slice(0, 120);
         save();
         for (const item of fresh) {
-          if (!first && isTechNewsItem(item)) {
+          if (!first) {
+            await sendNewsItem(item);
             item.alerted = true;
-            await sendTechAlert(item);
             save();
           }
         }
@@ -931,6 +1027,24 @@ function moscowNow() {
   };
 }
 
+async function broadcastRestart(headerLines, keyboard, includeDigest = false) {
+  const targets = targetsFor(['restart']);
+  const now = Date.now();
+  let sent = 0;
+  for (const chatId of targets) {
+    const lines = headerLines.slice();
+    if (includeDigest) lines.push('', buildNewsDigest(now, getPrefs(chatId)));
+    const r = await tg('sendMessage', {
+      chat_id: chatId,
+      text: lines.join('\n'),
+      parse_mode: 'HTML',
+      reply_markup: keyboard,
+    });
+    if (r && r.ok) sent++;
+  }
+  return sent;
+}
+
 async function checkRestart() {
   const { date, minutes } = moscowNow();
   const ten = 6 * 60 + 50;
@@ -943,23 +1057,22 @@ async function checkRestart() {
     }
     return;
   }
+  if (!targetsFor(['restart']).length) return;
   if (minutes >= ten && minutes < ten + 5 && !db.restart[date + ':10']) {
     db.restart[date + ':10'] = true;
     changed = true;
     try { await checkNews(true); } catch {}
     state.lastDigestDate = date;
-    const text = [
+    const header = [
       '⏰ <b>Рестарт через 10 минут</b>',
       '<blockquote>Плановый рестарт сервера начнётся в <b>07:00 МСК</b>. Успей завершить игровые дела.</blockquote>',
-      '',
-      buildNewsDigest(),
-    ].join('\n');
-    await broadcast(text, {
+    ];
+    await broadcastRestart(header, {
       inline_keyboard: [[
         { text: '📰 Новости', callback_data: 'news' },
         { text: '🏠 Меню', callback_data: 'menu' },
       ]],
-    });
+    }, true);
   }
   if (minutes >= now && minutes < now + 5 && !db.restart[date + ':now']) {
     db.restart[date + ':now'] = true;
@@ -969,17 +1082,16 @@ async function checkRestart() {
       try { await checkNews(true); } catch {}
       state.lastDigestDate = date;
     }
-    const lines = [
+    const header = [
       '🔄 <b>Плановый рестарт сервера</b>',
       '<blockquote>Сервер уходит на рестарт — <b>07:00 МСК</b>. Скоро вернёмся.</blockquote>',
     ];
-    if (needDigest) lines.push('', buildNewsDigest());
-    await broadcast(lines.join('\n'), {
+    await broadcastRestart(header, {
       inline_keyboard: [[
         { text: '📰 Новости', callback_data: 'news' },
         { text: '🏠 Меню', callback_data: 'menu' },
       ]],
-    });
+    }, needDigest);
   }
   if (changed) {
     const keep = Object.keys(db.restart).filter((k) => k.startsWith(date));
@@ -1161,6 +1273,8 @@ async function handleCommand(msg) {
   } else if (cmd === '/news') {
     await checkNews(true);
     await sendHtml(chatId, newsText(), navKeyboard('news'));
+  } else if (cmd === '/settings' || cmd === '/notifications') {
+    await sendHtml(chatId, settingsText(chatId), settingsKeyboard(chatId));
   } else if (cmd === '/menu') {
     await sendWelcome(chatId);
   } else {
@@ -1231,6 +1345,20 @@ async function handleUpdate(update) {
       await showTextScreen(chatId, cb.message, timersText(chatId), timersKeyboard(chatId));
       return;
     }
+    if (data.startsWith('ns:')) {
+      const key = data.slice(3);
+      if (!NOTIFY_ORDER.includes(key)) {
+        await tg('answerCallbackQuery', { callback_query_id: cb.id, text: 'Неизвестная настройка', show_alert: true });
+        return;
+      }
+      const prefs = getPrefs(chatId);
+      prefs[key] = prefs[key] === false;
+      db.prefs[chatId] = prefs;
+      save();
+      await tg('answerCallbackQuery', { callback_query_id: cb.id, text: `${NOTIFY_LABELS[key]}: ${prefs[key] ? 'включено' : 'выключено'}` });
+      await showTextScreen(chatId, cb.message, settingsText(chatId), settingsKeyboard(chatId));
+      return;
+    }
     await tg('answerCallbackQuery', { callback_query_id: cb.id });
     if (data === 'status') {
       await showTextScreen(chatId, cb.message, statusText(chatId), navKeyboard('status'));
@@ -1252,6 +1380,8 @@ async function handleUpdate(update) {
       await showTextScreen(chatId, cb.message, rulesHintText(), quickRulesKeyboard());
     } else if (data === 'feedback') {
       await showTextScreen(chatId, cb.message, feedbackText(chatId), menuKeyboard());
+    } else if (data === 'settings') {
+      await showTextScreen(chatId, cb.message, settingsText(chatId), settingsKeyboard(chatId));
     } else if (data === 'help') {
       await showTextScreen(chatId, cb.message, helpText(), helpKeyboard());
     } else if (data === 'menu') {
@@ -1496,6 +1626,7 @@ function startBot() {
         { command: 'timers', description: 'Активные таймеры' },
         { command: 'remind', description: 'Напоминание: /remind 30m текст' },
         { command: 'rules', description: 'Найти пункт правил: /rules 1.1' },
+        { command: 'settings', description: 'Выбрать уведомления' },
         { command: 'help', description: 'Помощь и команды' },
         { command: 'id', description: 'Узнать свой chat ID' },
       ],
@@ -1552,5 +1683,11 @@ module.exports = {
   checkNews,
   cleanDiscordText,
   parseDurationToken,
+  getPrefs,
+  targetsFor,
+  deriveCategories,
+  itemCategories,
+  settingsText,
+  sendNewsItem,
   DATA_FILE,
 };
