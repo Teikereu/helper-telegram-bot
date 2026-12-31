@@ -621,6 +621,7 @@ function parseWikiChangelogPage(html, id, meta = {}) {
   const titleM = src.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
   const title = stripHtml(titleM ? titleM[1] : (meta.title || `Сборка #${id}`)) || `Сборка #${id}`;
   const items = [];
+  let hasTech = false;
   const itemRe = /<div class="flex items-start gap-2\.5"><span[^>]*>([^<]+)<\/span><div>([\s\S]*?)<\/div><\/div>/gi;
   let m;
   while ((m = itemRe.exec(src))) {
@@ -628,6 +629,7 @@ function parseWikiChangelogPage(html, id, meta = {}) {
     const label = WIKI_LABELS[rawLabel] || rawLabel;
     const text = stripHtml(m[2]);
     if (!text) continue;
+    if (/^(FIX|BUG|BUGFIX|HOTFIX|FIXES)$/.test(rawLabel)) hasTech = true;
     items.push(label ? `• ${label}: ${text}` : `• ${text}`);
   }
   const text = items.join('\n');
@@ -638,6 +640,7 @@ function parseWikiChangelogPage(html, id, meta = {}) {
     id: String(id),
     title,
     text,
+    hasTech,
     url: `https://wiki.russia.online/ru/changelogs/${id}`,
     publishedAt: Number(meta.date) || Date.now(),
   };
@@ -719,9 +722,46 @@ async function fetchDiscordNews(channelId) {
   const data = await res.json();
   return parseDiscordMessages(data, channelId);
 }
-const NEWS_ALERT_RE = /(техническ|тех\.?\s*работ|техработ|неполадк|сбой|ошибк|баг|вылет|лаг|зависан|недоступ|не работает|отключ|профилакт|ремонт|авари|maintenance|downtime|crash|hotfix|дисконнект|исправлен|почин|фикс)/i;
+const NEWS_ALERT_PATTERNS = [
+  /(?<![a-zа-я0-9])техническ(?:ие|их|ими|им|ого|ий)?\s+(?:работ|перерыв|обслуж|сбо|проблем)/u,
+  /(?<![a-zа-я0-9])тех\.?\s*работ/u,
+  /(?<![a-zа-я0-9])техработ/u,
+  /(?<![a-zа-я0-9])профилактическ(?:ие|их|ими)?\s+(?:работ|обслуж)/u,
+  /(?<![a-zа-я0-9])профилакт/u,
+  /(?<![a-zа-я0-9])ремонтн(?:ые|ых|ыми)?\s+работ/u,
+  /(?<![a-zа-я0-9])ремонт\s+сервер/u,
+  /(?<![a-zа-я0-9])сервер\s+(?:недоступ|не\s+работа|отключ|лежит|упал)/u,
+  /(?<![a-zа-я0-9])неполадк/u,
+  /(?<![a-zа-я0-9])сбо(?:й|я|и|ев|ем|ях)(?![a-zа-я0-9])/u,
+  /(?<![a-zа-я0-9])ошибк(?:а|и|у|ой|ок|ах|ам|ами)?(?![a-zа-я0-9])/u,
+  /(?<![a-zа-я0-9])баг(?:и|ов|ам|ами|ах)?(?![a-zа-я0-9])/u,
+  /(?<![a-zа-я0-9])вылет(?:ы|ов|а|ом|е|ит|ает|ают|ел|ела|ели)?(?![a-zа-я0-9])/u,
+  /(?<![a-zа-я0-9])лаг(?:и|ов|ает|ают|ало|нуть|нуло)?(?![a-zа-я0-9])/u,
+  /(?<![a-zа-я0-9])зависа(?:ет|ют|ние|ния|ний|л|ла)(?![a-zа-я0-9])/u,
+  /(?<![a-zа-я0-9])недоступ(?:ен|на|но|ны|ность)?(?![a-zа-я0-9])/u,
+  /(?<![a-zа-я0-9])не\s+работа(?:ет|ют|ло)(?![a-zа-я0-9])/u,
+  /(?<![a-zа-я0-9])отключ(?:ен|ена|ено|ены|ение|или)(?![a-zа-я0-9])/u,
+  /(?<![a-zа-я0-9])дисконнект/u,
+  /(?<![a-zа-я0-9])(?:maintenance|downtime|crash|hotfix|bugfix|rollback)(?![a-zа-я0-9])/u,
+  /(?<![a-zа-я0-9])авари(?:я|и|ю|ей)(?![a-zа-я0-9])/u,
+  /(?<![a-zа-я0-9])исправлен(?:а|о|ы|ие|ных|ную|ной)?\s+(?:проблем|ошибк|вылет|баг|лаг|зависан|некоррект|отображен|работ)/u,
+  /(?<![a-zа-я0-9])исправил(?:и|а)?\s+(?:проблем|ошибк|вылет|баг|лаг|зависан|некоррект|отображен|работ)/u,
+  /(?<![a-zа-я0-9])фикс(?:ы|ов|ами|ах|а|ом)?(?![a-zа-я0-9])/u,
+  /(?<![a-zа-я0-9])починил(?:и|а)?(?![a-zа-я0-9])/u,
+  /(?<![a-zа-я0-9])починк(?:а|и|у|ой)(?![a-zа-я0-9])/u,
+];
+function normalizeNewsText(text) {
+  return String(text || '').toLowerCase().replace(/ё/g, 'е');
+}
 function isTechNews(text) {
-  return NEWS_ALERT_RE.test(String(text || ''));
+  const s = normalizeNewsText(text);
+  return NEWS_ALERT_PATTERNS.some((re) => re.test(s));
+}
+function isTechNewsItem(item) {
+  if (!item) return false;
+  if (item.source === 'wiki' && item.hasTech) return true;
+  const text = item.title ? `${item.title}\n${item.text || ''}` : (item.text || '');
+  return isTechNews(text);
 }
 function newsSafeUrl(url) {
   const u = String(url || '');
@@ -841,7 +881,7 @@ async function checkNews(force = false) {
         db.news = db.news.sort((a, b) => b.publishedAt - a.publishedAt).slice(0, 120);
         save();
         for (const item of fresh) {
-          if (!first && isTechNews(item.text)) {
+          if (!first && isTechNewsItem(item)) {
             item.alerted = true;
             await sendTechAlert(item);
             save();
@@ -1507,6 +1547,7 @@ module.exports = {
   fetchWikiChangelogs,
   stripHtml,
   isTechNews,
+  isTechNewsItem,
   newsSafeUrl,
   checkNews,
   cleanDiscordText,
