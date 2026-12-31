@@ -229,7 +229,8 @@ function mainMenu(chatId) {
   return {
     inline_keyboard: [
       [{ text: '◈ Статус', callback_data: 'status' }, { text: '▸ Новости', callback_data: 'news' }],
-      [{ text: '◷ До рестарта', callback_data: 'restart' }, { text: count ? `⏳ Таймеры · ${count}` : '⏳ Таймеры', callback_data: 'timers' }],
+      [{ text: '◷ Рестарт', callback_data: 'restart' }, { text: count ? `⏳ Таймеры · ${count}` : '⏳ Таймеры', callback_data: 'timers' }],
+      [{ text: '⚖ Калькулятор', callback_data: 'calc' }, { text: '🔎 Разбор', callback_data: 'razbor' }],
       [{ text: '◇ Правила', callback_data: 'rules' }, { text: '✉ Обратная связь', callback_data: 'feedback' }],
       [{ text: '⚙ Настройки', callback_data: 'settings' }, { text: 'ℹ Помощь', callback_data: 'help' }],
     ],
@@ -422,7 +423,8 @@ function menuText(chatId, withHeader = true) {
     '',
     '<b>РАЗДЕЛЫ</b>',
     '▸ Новости проекта и техуведомления',
-    '▸ Правила и быстрый поиск',
+    '▸ Правила, избранное и быстрый поиск',
+    '▸ Калькулятор наказаний и разбор ситуаций',
     '▸ Напоминания: <code>/remind 30m текст</code>',
     '▸ Связь с владельцем',
   );
@@ -494,6 +496,8 @@ function helpText() {
     '<code>/status</code> — статус и рестарт',
     '<code>/news</code> — новости-карусель',
     '<code>/rules 1.1</code> — найти пункт правил',
+    '<code>/calc 5.1 5.4</code> — калькулятор наказаний',
+    '<code>/razbor ограбили на спавне</code> — разбор ситуации',
     '<code>/fav</code> — избранные пункты',
     '<code>/settings</code> — настроить уведомления',
     '<code>/timers</code> — активные таймеры',
@@ -502,6 +506,8 @@ function helpText() {
     '<code>/id</code> — chat ID',
     '',
     '<b>ФИШКИ</b>',
+    '⚖ Калькулятор складывает наказания и запускает таймер',
+    '🔎 Разбор подбирает пункты правил по описанию ситуации',
     '★ Сохраняй любимые пункты в избранное',
     '▸ Листай новости кнопками «Назад / Вперёд»',
     '⚙ Выбирай, какие уведомления получать',
@@ -1279,6 +1285,288 @@ function findRules(query) {
   }
 }
 
+let rulesCache = null;
+function loadRulesData() {
+  if (rulesCache) return rulesCache;
+  try {
+    const file = path.join(__dirname, 'rules.json');
+    rulesCache = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : [];
+  } catch (err) {
+    console.error('[rules]', err.message);
+    rulesCache = [];
+  }
+  return rulesCache;
+}
+
+function findExactRule(num) {
+  const q = String(num || '').trim().toLowerCase().replace(',', '.');
+  if (!q) return null;
+  let fallback = null;
+  for (const doc of loadRulesData()) {
+    for (const it of doc.items || []) {
+      if (String(it.num || '').toLowerCase() !== q) continue;
+      const row = { doc: doc.title, num: it.num, name: it.name, text: it.text, penalty: it.penalty };
+      if (row.penalty) return row;
+      fallback = fallback || row;
+    }
+  }
+  return fallback;
+}
+
+function parseDemorganRange(penalty) {
+  const s = String(penalty || '');
+  const re = /demorgan\s*(?:на\s*)?(\d+)(?:\s*[-–—]\s*(\d+))?/gi;
+  let min = 0;
+  let max = 0;
+  let matched = false;
+  let m;
+  while ((m = re.exec(s))) {
+    matched = true;
+    const a = Number(m[1]);
+    const b = m[2] ? Number(m[2]) : a;
+    min += Math.min(a, b);
+    max += Math.max(a, b);
+  }
+  return matched ? { min, max } : null;
+}
+
+const CALC_EXAMPLES = [
+  ['5.1', '5.4'],
+  ['5.8', '6.16'],
+  ['6.8'],
+];
+
+function calcRules(query) {
+  const raw = String(query || '').trim();
+  if (!raw) return null;
+  const allTokens = [...new Set(raw.split(/[\s,+/]+/).map((t) => t.trim().replace(',', '.')).filter(Boolean))];
+  const tokens = allTokens.slice(0, 5);
+  const found = [];
+  const missing = [];
+  for (const token of tokens) {
+    const rule = findExactRule(token);
+    if (rule) found.push(rule);
+    else missing.push(token);
+  }
+  if (!found.length) return { found: [], missing, text: '' };
+  let min = 0;
+  let max = 0;
+  const rows = found.map((r, i) => {
+    const dm = parseDemorganRange(r.penalty);
+    if (dm) {
+      min += dm.min;
+      max += dm.max;
+    }
+    const penalty = r.penalty ? esc(clip(String(r.penalty), 180)) : '<i>не указано</i>';
+    return [
+      `<b>${pad2(i + 1)} · Пункт ${esc(String(r.num || ''))}</b>${r.name ? ` — ${esc(clip(r.name, 60))}` : ''}`,
+      `<i>${esc(clip(r.doc || 'Правила', 80))}</i>`,
+      `<blockquote>${esc(clip(r.text || '', 260))}</blockquote>`,
+      `⚠️ ${penalty}`,
+    ].join('\n');
+  });
+  const total = max > 0 ? (min === max ? `${min} мин` : `${min}–${max} мин`) : 'не указан';
+  const lines = [
+    brandLine('КАЛЬКУЛЯТОР НАКАЗАНИЙ'),
+    '',
+    '<blockquote>Складывает Demorgan из выбранных пунктов. Проверь итог перед выдачей.</blockquote>',
+    '',
+    rows.join('\n\n'),
+    '',
+  ];
+  if (allTokens.length > tokens.length) lines.push(`<i>Учтены первые ${tokens.length} пунктов из ${allTokens.length}.</i>`, '');
+  if (missing.length) lines.push(`<i>Не найдены: ${missing.map((x) => esc(clip(x, 20))).join(', ')}</i>`, '');
+  lines.push(
+    '⚖️ <b>ИТОГО</b>',
+    `<blockquote>Demorgan: <b>${total}</b>${found.length > 1 ? `\nПунктов: <b>${found.length}</b>` : ''}</blockquote>`,
+    '',
+    '<i>Расчёт предварительный — сверяйся с решением администрации.</i>',
+  );
+  return { text: lines.join('\n'), found, missing, minMinutes: min, maxMinutes: max, minutes: max };
+}
+
+function calcKeyboard(res) {
+  const rows = [];
+  if (res && res.minutes > 0) {
+    const nums = res.found.map((r) => String(r.num || '')).filter(Boolean).join(',');
+    const numPart = Buffer.byteLength(nums, 'utf8') <= 28 ? nums : '';
+    const cb = 'ct:' + res.minutes + (numPart ? ':' + numPart : '');
+    rows.push([{ text: `⏳ Таймер на ${res.minutes} мин`, callback_data: cb.length <= 64 ? cb : 'ct:' + res.minutes }]);
+  }
+  rows.push([{ text: '⚖ Другой расчёт', callback_data: 'calc' }, { text: '◈ Меню', callback_data: 'menu' }]);
+  return { inline_keyboard: rows };
+}
+
+function calcUsageScreen() {
+  const text = [
+    brandLine('КАЛЬКУЛЯТОР НАКАЗАНИЙ'),
+    '',
+    '<blockquote>Укажи номера пунктов через пробел, запятую или «+» — бот сложит Demorgan и покажет наказания.</blockquote>',
+    '',
+    '<code>/calc 5.1 5.4</code>',
+    '<code>/calc 5.8, 6.16</code>',
+    '<code>/calc 6.8+6.21</code>',
+    '',
+    '<i>Из результата можно сразу поставить таймер на итоговый срок.</i>',
+  ].join('\n');
+  const rows = CALC_EXAMPLES.map((arr, i) => ([{
+    text: `▸ ${arr.join(' + ')}`,
+    callback_data: 'calcq:' + i,
+  }]));
+  rows.push([{ text: '◇ Правила', callback_data: 'rules' }, { text: '◈ Меню', callback_data: 'menu' }]);
+  return { text, keyboard: { inline_keyboard: rows } };
+}
+
+function calcResultScreen(query) {
+  const res = calcRules(query);
+  if (!res) return calcUsageScreen();
+  if (!res.found || !res.found.length) {
+    return {
+      text: [
+        brandLine('КАЛЬКУЛЯТОР НАКАЗАНИЙ'),
+        '',
+        `❌ <b>Пункты не найдены:</b> ${esc(clip((res.missing || []).join(', '), 160))}`,
+        '',
+        '<blockquote>Проверь номер пункта или выбери пример кнопкой ниже.</blockquote>',
+      ].join('\n'),
+      keyboard: calcUsageScreen().keyboard,
+    };
+  }
+  return { text: res.text, keyboard: calcKeyboard(res) };
+}
+
+const RAZBOR_EXAMPLES = [
+  'ограбили на спавне',
+  'оскорбление в чате',
+  'стрельба в безопасной зоне',
+];
+const SEARCH_STOP = new Set([
+  'что', 'это', 'как', 'если', 'или', 'меня', 'мне', 'мой', 'моя', 'мои', 'мое',
+  'его', 'ее', 'их', 'был', 'была', 'были', 'быть', 'есть', 'нет', 'так', 'там',
+  'тут', 'уже', 'еще', 'можно', 'нельзя', 'когда', 'где', 'кто', 'чего', 'чтобы',
+  'этом', 'этого', 'этой', 'они', 'она', 'оно', 'тебя', 'тебе', 'нас', 'нам',
+  'вас', 'вам', 'под', 'над', 'без', 'через', 'после', 'перед', 'между', 'около',
+  'возле', 'вокруг', 'против', 'ради', 'вместо', 'кроме', 'помимо', 'внутри', 'вне',
+  'вдоль', 'мимо', 'насчет', 'благодаря', 'согласно', 'наподобие', 'вроде',
+  'посредством', 'путем', 'ввиду', 'вслед', 'спустя', 'смотря', 'невзирая',
+  'несмотря', 'просто', 'очень', 'быстро', 'сильно', 'сейчас', 'потом', 'тогда',
+]);
+const WORD_SYNONYMS = { 'дм': 'dm', 'дб': 'db', 'нлр': 'nlr', 'мг': 'mg', 'пг': 'pg' };
+
+function normalizeSearch(text) {
+  return String(text || '').toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9]+/g, ' ').trim();
+}
+function stemWord(word) {
+  let s = String(word || '').toLowerCase().replace(/ё/g, 'е');
+  if (s.length > 4) {
+    s = s.replace(/(?:иями|ями|ами|иях|иям|ого|ему|ому|ыми|ими|ую|юю|ая|яя|ое|ее|ых|их|ый|ия|ии|ию|ой|ей|ах|ях|ов|ев|ам|ям|ом|ем|ым|им|а|я|о|е|ы|и|у|ю|ь|й)$/u, '');
+  }
+  return s.slice(0, 5);
+}
+function searchTokens(query) {
+  const words = normalizeSearch(query).split(/\s+/).filter(Boolean);
+  const out = [];
+  for (const raw of words) {
+    const mapped = WORD_SYNONYMS[raw] || raw;
+    if (SEARCH_STOP.has(mapped)) continue;
+    const st = stemWord(mapped);
+    const keep = st.length >= 3 || ['dm', 'db', 'mg', 'nlr', 'pg', 'rk'].includes(st);
+    if (keep && !out.includes(st)) out.push(st);
+  }
+  return out;
+}
+function analyzeSituation(query) {
+  const q = String(query || '').trim();
+  const stems = searchTokens(q);
+  if (!stems.length) return { query: q, matches: [] };
+  const scored = [];
+  for (const doc of loadRulesData()) {
+    const docTitle = normalizeSearch(doc.title || '');
+    for (const it of doc.items || []) {
+      const name = normalizeSearch(it.name || '');
+      const text = normalizeSearch(it.text || '');
+      if (!name && !text) continue;
+      let score = 0;
+      for (const st of stems) {
+        if (name.includes(st)) score += 4;
+        if (text.includes(st)) score += 1;
+        if (docTitle.includes(st)) score += 1;
+      }
+      if (score >= 2) {
+        scored.push({ score, doc: doc.title, num: it.num, name: it.name, text: it.text, penalty: it.penalty });
+      }
+    }
+  }
+  scored.sort((a, b) => b.score - a.score || String(a.num).localeCompare(String(b.num), 'ru', { numeric: true }));
+  const matches = [];
+  const seen = new Set();
+  for (const r of scored) {
+    const key = String(r.num || '');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    matches.push(r);
+    if (matches.length >= 4) break;
+  }
+  return { query: q, matches };
+}
+function razborScreen(query) {
+  const q = String(query || '').trim();
+  if (!q) {
+    const rows = RAZBOR_EXAMPLES.map((example, i) => ([{
+      text: `▸ ${example}`,
+      callback_data: 'rz:' + i,
+    }]));
+    rows.push([{ text: '◇ Правила', callback_data: 'rules' }, { text: '◈ Меню', callback_data: 'menu' }]);
+    return {
+      text: [
+        brandLine('РАЗБОР СИТУАЦИИ'),
+        '',
+        '<blockquote>Опиши, что произошло — бот подберёт возможные пункты правил по ключевым словам.</blockquote>',
+        '',
+        '<b>ПРИМЕРЫ</b>',
+        '<code>/razbor ограбили на спавне</code>',
+        '<code>/razbor оскорбление в чате</code>',
+        '',
+        '<i>Подбор предварительный и не заменяет решение администрации.</i>',
+      ].join('\n'),
+      keyboard: { inline_keyboard: rows },
+    };
+  }
+  const res = analyzeSituation(q);
+  if (!res.matches.length) {
+    return {
+      text: [
+        brandLine('РАЗБОР СИТУАЦИИ'),
+        '',
+        `<blockquote><b>Ситуация:</b> ${esc(clip(q, 150))}</blockquote>`,
+        '',
+        '🤔 <b>Ничего не нашёл.</b>',
+        '<blockquote>Попробуй описать иначе — например: «ограбили на спавне», «стрелял в зелёной зоне».</blockquote>',
+      ].join('\n'),
+      keyboard: menuKeyboard(),
+    };
+  }
+  const lines = [
+    brandLine('РАЗБОР СИТУАЦИИ'),
+    '',
+    `<blockquote><b>Ситуация:</b> ${esc(clip(q, 160))}\n<b>Возможные пункты:</b> ${res.matches.length}</blockquote>`,
+    '',
+  ];
+  res.matches.forEach((r, i) => {
+    lines.push(`<b>${pad2(i + 1)} · Пункт ${esc(String(r.num || ''))}</b>${r.name ? ` — ${esc(clip(r.name, 80))}` : ''}`);
+    lines.push(`<blockquote>${esc(clip(r.text || '', 300))}</blockquote>`);
+    if (r.penalty) lines.push(`⚠️ ${esc(clip(String(r.penalty), 180))}`);
+    lines.push('');
+  });
+  lines.push('<i>Это предварительный подбор по тексту правил — окончательное решение за администрацией.</i>');
+  const rows = res.matches.map((r) => ([{
+    text: `▸ ${r.num} · ${clipPlain(r.name || 'Пункт', 24)}`,
+    callback_data: 'r:' + r.num,
+  }]));
+  rows.push([{ text: '◇ Все правила', callback_data: 'rules' }, { text: '◈ Меню', callback_data: 'menu' }]);
+  return { text: lines.join('\n'), keyboard: { inline_keyboard: rows } };
+}
+
 async function sendRule(chatId, query) {
   const q = String(query || '').trim();
   if (!q) {
@@ -1316,6 +1604,15 @@ async function sendRule(chatId, query) {
   }
 }
 
+function createTimer(chatId, title, mins) {
+  const createdAt = Date.now();
+  const endAt = createdAt + mins * 60000;
+  const id = 'b' + createdAt.toString(36) + crypto.randomBytes(2).toString('hex');
+  const timer = { id, chatId, title: clip(String(title || 'Таймер'), 150), endAt, notified: false, createdAt };
+  db.timers.push(timer);
+  save();
+  return timer;
+}
 function parseDurationToken(token) {
   const s = String(token || '').trim().toLowerCase();
   if (!s) return 0;
@@ -1360,17 +1657,13 @@ async function handleReminderCommand(chatId, text) {
     await sendHtml(chatId, '⏳ <b>Слишком много активных таймеров</b>\n<blockquote>Отмени ненужные в разделе «Таймеры», затем создай новый.</blockquote>', timersKeyboard(chatId));
     return;
   }
-  const createdAt = Date.now();
-  const endAt = createdAt + mins * 60000;
-  const id = 'b' + createdAt.toString(36) + crypto.randomBytes(2).toString('hex');
-  db.timers.push({ id, chatId, title, endAt, notified: false, createdAt });
-  save();
+  const timer = createTimer(chatId, title, mins);
   await sendHtml(chatId, [
     brandLine('ТАЙМЕР УСТАНОВЛЕН'),
     '',
-    `<blockquote><b>${esc(title)}</b>\n⏰ ${esc(fmtShort(endAt))} · через ${esc(fmtDuration(endAt - Date.now()))}</blockquote>`,
+    `<blockquote><b>${esc(timer.title)}</b>\n⏰ ${esc(fmtShort(timer.endAt))} · через ${esc(fmtDuration(timer.endAt - Date.now()))}</blockquote>`,
     '',
-    `<i>ID:</i> <code>${esc(id)}</code>`,
+    `<i>ID:</i> <code>${esc(timer.id)}</code>`,
   ].join('\n'), timersKeyboard(chatId));
 }
 
@@ -1403,6 +1696,14 @@ async function handleCommand(msg) {
     }
   } else if (cmd === '/rules' || cmd === '/rule') {
     await sendRule(chatId, text.split(/\s+/).slice(1).join(' '));
+  } else if (cmd === '/calc' || cmd === '/калькулятор') {
+    const q = text.replace(/^\/\S+\s*/, '').trim();
+    const s = q ? calcResultScreen(q) : calcUsageScreen();
+    await sendHtml(chatId, s.text, s.keyboard);
+  } else if (cmd === '/razbor' || cmd === '/разбор' || cmd === '/situation') {
+    const q = text.replace(/^\/\S+\s*/, '').trim();
+    const s = razborScreen(q);
+    await sendHtml(chatId, s.text, s.keyboard);
   } else if (cmd === '/fav' || cmd === '/favorites') {
     await sendHtml(chatId, favoritesText(chatId), favoritesKeyboard(chatId));
   } else if (cmd === '/remind' || cmd === '/timer' || cmd === '/addtimer') {
@@ -1515,6 +1816,29 @@ async function handleUpdate(update) {
       });
       return;
     }
+    if (data.startsWith('ct:')) {
+      const parts = data.split(':');
+      const mins = Number(parts[1]);
+      const nums = /^[0-9.,]{1,40}$/.test(parts[2] || '') ? parts[2] : '';
+      if (!Number.isFinite(mins) || mins < 1 || mins > 60 * 24 * 30) {
+        await tg('answerCallbackQuery', { callback_query_id: cb.id, text: 'Некорректная длительность', show_alert: true });
+        return;
+      }
+      if (activeTimers(chatId).length >= 25) {
+        await tg('answerCallbackQuery', { callback_query_id: cb.id, text: 'Слишком много активных таймеров', show_alert: true });
+        return;
+      }
+      const timer = createTimer(chatId, nums ? `Наказание · ${nums}` : 'Наказание по калькулятору', mins);
+      await tg('answerCallbackQuery', { callback_query_id: cb.id, text: `⏳ Таймер на ${mins} мин установлен` });
+      await sendHtml(chatId, [
+        brandLine('ТАЙМЕР ИЗ КАЛЬКУЛЯТОРА'),
+        '',
+        `<blockquote><b>${esc(timer.title)}</b>\n⏰ ${esc(fmtShort(timer.endAt))} · через ${esc(fmtDuration(timer.endAt - Date.now()))}</blockquote>`,
+        '',
+        `<i>ID:</i> <code>${esc(timer.id)}</code>`,
+      ].join('\n'), timersKeyboard(chatId));
+      return;
+    }
     await tg('answerCallbackQuery', { callback_query_id: cb.id });
     if (data === 'noop') {
       return;
@@ -1535,6 +1859,22 @@ async function handleUpdate(update) {
       await showTextScreen(chatId, cb.message, s.text, s.keyboard);
     } else if (data.startsWith('nw:')) {
       const s = newsScreen(chatId, Number(data.slice(3)) || 0);
+      await showTextScreen(chatId, cb.message, s.text, s.keyboard);
+    } else if (data === 'calc') {
+      const s = calcUsageScreen();
+      await showTextScreen(chatId, cb.message, s.text, s.keyboard);
+    } else if (data.startsWith('calcq:')) {
+      const raw = data.slice(6);
+      const ex = /^\d+$/.test(raw) ? CALC_EXAMPLES[Number(raw)] : null;
+      const query = ex ? ex.join(' ') : raw.replace(/,/g, ' ');
+      const s = calcResultScreen(query);
+      await showTextScreen(chatId, cb.message, s.text, s.keyboard);
+    } else if (data === 'razbor') {
+      const s = razborScreen('');
+      await showTextScreen(chatId, cb.message, s.text, s.keyboard);
+    } else if (data.startsWith('rz:')) {
+      const idx = Number(data.slice(3));
+      const s = razborScreen(RAZBOR_EXAMPLES[idx] || '');
       await showTextScreen(chatId, cb.message, s.text, s.keyboard);
     } else if (data === 'favorites') {
       await showTextScreen(chatId, cb.message, favoritesText(chatId), favoritesKeyboard(chatId));
@@ -1790,6 +2130,8 @@ function startBot() {
         { command: 'timers', description: 'Активные таймеры' },
         { command: 'remind', description: 'Напоминание: /remind 30m текст' },
         { command: 'rules', description: 'Найти пункт правил: /rules 1.1' },
+        { command: 'calc', description: 'Калькулятор наказаний: /calc 5.1 5.4' },
+        { command: 'razbor', description: 'Разбор ситуации по правилам' },
         { command: 'fav', description: 'Избранные пункты правил' },
         { command: 'settings', description: 'Выбрать уведомления' },
         { command: 'help', description: 'Помощь и команды' },
@@ -1865,5 +2207,13 @@ module.exports = {
   toggleFavorite,
   isFavorite,
   mainMenu,
+  calcRules,
+  calcResultScreen,
+  calcUsageScreen,
+  parseDemorganRange,
+  analyzeSituation,
+  razborScreen,
+  createTimer,
+  searchTokens,
   DATA_FILE,
 };
